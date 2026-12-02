@@ -35,22 +35,12 @@ public class IkeaShoppingService {
 
     /**
      * 이케아 가구를 검색하고, 사용자가 입력한 목표 치수(W, D, H) 기준 근사치 오차가 작은 순으로 정렬하여 반환한다.
+     * 네트워크 연결이 없거나 서버 응답 실패 시 예외를 던진다.
      */
     public List<ShoppingProduct> searchAndRecommend(Furniture.Type type, String customKeyword,
                                                     double targetWidthMm, double targetDepthMm, double targetHeightMm) throws Exception {
         String query = buildQuery(type, customKeyword);
-        List<ShoppingProduct> products;
-
-        try {
-            products = fetchFromIkea(query);
-        } catch (Exception e) {
-            // 네트워크 오류 시 체험용 백업 데이터 반환
-            products = getFallbackProducts(type, targetWidthMm, targetDepthMm);
-        }
-
-        if (products.isEmpty()) {
-            products = getFallbackProducts(type, targetWidthMm, targetDepthMm);
-        }
+        List<ShoppingProduct> products = fetchFromIkea(query);
 
         // 각 상품의 치수 계산 및 목표 치수 대비 근사치 점수(오차) 산출
         for (ShoppingProduct p : products) {
@@ -177,19 +167,5 @@ public class IkeaShoppingService {
             } catch (Exception ignored) {}
         }
         return 0;
-    }
-
-    private List<ShoppingProduct> getFallbackProducts(Furniture.Type type, double targetW, double targetD) {
-        List<ShoppingProduct> list = new ArrayList<>();
-        int tw = (int) (targetW > 0 ? targetW / 10.0 : type.width / 10.0);
-        int td = (int) (targetD > 0 ? targetD / 10.0 : type.depth / 10.0);
-
-        list.add(new ShoppingProduct("LINNMON 린몬 / ADILS 아딜스 테이블 (" + tw + "x" + td + " cm)",
-                "https://www.ikea.com/kr/ko/", "", 49900, "IKEA", "IKEA"));
-        list.add(new ShoppingProduct("MICKE 미케 책상 (" + (tw + 10) + "x" + td + " cm)",
-                "https://www.ikea.com/kr/ko/", "", 79900, "IKEA", "IKEA"));
-        list.add(new ShoppingProduct("MALM 말름 2인용 수납 (" + tw + "x" + (td + 10) + " cm)",
-                "https://www.ikea.com/kr/ko/", "", 149000, "IKEA", "IKEA"));
-        return list;
     }
 }

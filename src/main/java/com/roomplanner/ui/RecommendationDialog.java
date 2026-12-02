@@ -241,6 +241,7 @@ public class RecommendationDialog extends JDialog {
         double targetH = parseDouble(heightField.getText(), type.height / 10.0) * 10.0;
 
         searchBtn.setEnabled(false);
+        statusHeaderLabel.setForeground(TEXT_MUTED);
         statusHeaderLabel.setText("이케아(IKEA)에서 실시간으로 상품을 조회하고 규격을 비교하는 중입니다...");
         resultsContainer.removeAll();
         resultsContainer.revalidate();
@@ -260,13 +261,58 @@ public class RecommendationDialog extends JDialog {
                     List<ShoppingProduct> products = get();
                     displayResults(products, type, targetW, targetD);
                 } catch (Exception ex) {
-                    statusHeaderLabel.setText("검색 중 오류 발생: " + ex.getMessage());
-                    JOptionPane.showMessageDialog(RecommendationDialog.this,
-                            "검색 중 문제가 발생했습니다:\n" + ex.getMessage(),
-                            "검색 오류", JOptionPane.ERROR_MESSAGE);
+                    Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
+                    boolean isNetworkErr = isNetworkException(cause);
+
+                    statusHeaderLabel.setForeground(new Color(0xff, 0x7b, 0x72));
+                    if (isNetworkErr) {
+                        statusHeaderLabel.setText("네트워크 연결이 없어 검색할 수 없습니다. 인터넷 연결 상태를 확인해 주세요.");
+                        showNetworkErrorPanel();
+                        JOptionPane.showMessageDialog(RecommendationDialog.this,
+                                "네트워크에 연결되어 있지 않아 가구를 검색할 수 없습니다.\n인터넷 연결을 확인한 후 다시 시도해 주세요.",
+                                "네트워크 연결 오류", JOptionPane.WARNING_MESSAGE);
+                    } else {
+                        statusHeaderLabel.setText("검색 중 오류 발생: " + cause.getMessage());
+                        JOptionPane.showMessageDialog(RecommendationDialog.this,
+                                "검색 중 문제가 발생했습니다:\n" + cause.getMessage(),
+                                "검색 오류", JOptionPane.ERROR_MESSAGE);
+                    }
                 }
             }
         }.execute();
+    }
+
+    private boolean isNetworkException(Throwable t) {
+        while (t != null) {
+            if (t instanceof java.net.ConnectException
+                    || t instanceof java.net.UnknownHostException
+                    || t instanceof java.net.http.HttpTimeoutException
+                    || t instanceof java.nio.channels.UnresolvedAddressException
+                    || t instanceof java.io.IOException) {
+                return true;
+            }
+            t = t.getCause();
+        }
+        return false;
+    }
+
+    private void showNetworkErrorPanel() {
+        resultsContainer.removeAll();
+        JPanel msgPanel = new JPanel(new GridBagLayout());
+        msgPanel.setOpaque(false);
+        msgPanel.setBorder(new EmptyBorder(60, 20, 60, 20));
+
+        JLabel msg = new JLabel("<html><div style='text-align:center;'>"
+                + "<b style='font-size:14px; color:#ff7b72;'>네트워크 연결 없음</b><br><br>"
+                + "<span style='color:#e6edf3;'>인터넷에 연결되어 있지 않아 이케아 가구를 검색할 수 없습니다.<br>"
+                + "네트워크 연결 상태를 확인한 후 다시 시도해 주세요.</span>"
+                + "</div></html>");
+        msg.setFont(new Font("Malgun Gothic", Font.PLAIN, 13));
+        msgPanel.add(msg);
+
+        resultsContainer.add(msgPanel);
+        resultsContainer.revalidate();
+        resultsContainer.repaint();
     }
 
     private Opening getSelectedDoor() {
