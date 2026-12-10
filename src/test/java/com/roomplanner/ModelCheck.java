@@ -97,6 +97,77 @@ public class ModelCheck {
         back.removeWall(mid);
         check("벽 삭제 → 문도 삭제", back.getOpenings().size() == before - 1 && back.getWalls().size() == 6);
 
+        // 전개도 커스텀 가구: 6면 실루엣 교집합 + PlanIO 왕복
+        java.awt.image.BufferedImage[] faces = new java.awt.image.BufferedImage[6];
+        // 앞면(FRONT) 왼쪽 절반만 색칠 → 복셀도 x 왼쪽 절반만 남아야 함
+        faces[CustomShape.Face.FRONT.ordinal()] = new java.awt.image.BufferedImage(100, 100, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D fg = faces[CustomShape.Face.FRONT.ordinal()].createGraphics();
+        fg.setColor(java.awt.Color.WHITE);
+        fg.fillRect(0, 0, 100, 100);
+        fg.setColor(new java.awt.Color(0x8B5A2B));
+        fg.fillRect(0, 0, 50, 100);
+        fg.dispose();
+
+        CustomShape carved = CustomShape.fromNetFaces(faces, 1000, 600, 800, 0x8B5A2B, false);
+        int totalCells = carved.getNx() * carved.getNy() * carved.getNz();
+        check("전개도 실루엣: 절반만 남음", carved.filledCount() == totalCells / 2);
+        check("전개도 실루엣: 왼쪽 채워짐, 오른쪽 비어있음",
+                carved.isFilled(0, 0, 0) && !carved.isFilled(carved.getNx() - 1, 0, 0));
+
+        Plan customPlan = new Plan();
+        Furniture cf = new Furniture(Furniture.Type.CUSTOM, 1500, 1200);
+        cf.setName("내 의자");
+        cf.setWidth(1000);
+        cf.setDepth(600);
+        cf.setHeight(800);
+        cf.setCustomShape(carved);
+        customPlan.addFurniture(cf);
+        Plan customBack = PlanIO.fromText(PlanIO.toText(customPlan));
+        Furniture cfBack = customBack.getFurniture().get(0);
+        check("전개도 커스텀 가구: PlanIO 왕복 유지",
+                cfBack.getType() == Furniture.Type.CUSTOM
+                        && cfBack.getCustomShape() != null
+                        && cfBack.getCustomShape().filledCount() == carved.filledCount()
+                        && cfBack.getCustomShape().encode().equals(carved.encode()));
+
+        // 부품 조립 커스텀 가구
+        java.util.List<BoxPart> chair = BoxPart.preset("의자");
+        double[] cb = BoxPart.bounds(chair);
+        check("부품: 의자 크기 500x500x850", near(cb[3], 500) && near(cb[4], 500) && near(cb[5], 850));
+        CustomShape cs = CustomShape.fromParts(chair, 32);
+        check("부품: 형상이 비어 있지 않음", cs != null && !cs.isEmpty());
+        // 좌판 아래(다리 사이)는 비어 있고, 모서리 기둥(다리)은 바닥까지 채워져야 한다
+        int cx = cs.getNx() / 2;
+        check("부품: 다리 사이 바닥은 비어 있음", !cs.isFilled(cx, 0, cs.getNz() / 2));
+        check("부품: 모서리 다리는 바닥부터 채워짐",
+                cs.isFilled(0, 0, 0) && cs.isFilled(cs.getNx() - 1, 0, 0)
+                        && cs.isFilled(0, 0, cs.getNz() - 1) && cs.isFilled(cs.getNx() - 1, 0, cs.getNz() - 1));
+        check("부품: 좌판 높이에는 가운데도 채워짐", cs.isFilled(cx, cs.getNy() / 2, cs.getNz() / 2));
+        check("부품: 맨 위(등받이)는 뒤쪽만 채워짐",
+                cs.isFilled(cx, cs.getNy() - 1, 0) && !cs.isFilled(cx, cs.getNy() - 1, cs.getNz() - 1));
+
+        // 칸보다 얇은 부품도 사라지지 않는다
+        java.util.List<BoxPart> thin = new java.util.ArrayList<>();
+        thin.add(new BoxPart("바닥판", 0, 0, 0, 2000, 2000, 5, 0xFF0000));
+        thin.add(new BoxPart("기둥", 0, 0, 0, 5, 5, 2000, 0x00FF00));
+        CustomShape ts = CustomShape.fromParts(thin, 32);
+        check("부품: 얇은 부품도 한 칸은 남음", ts.isFilled(ts.getNx() - 1, 0, ts.getNz() - 1) && ts.isFilled(0, ts.getNy() - 1, 0));
+
+        // 원점이 0이 아니어도 같은 모양, 뒤 부품이 색을 덮음
+        java.util.List<BoxPart> moved = new java.util.ArrayList<>();
+        for (BoxPart p : chair) { BoxPart q = p.copy(); q.x += 3000; q.y -= 700; q.z += 100; moved.add(q); }
+        check("부품: 위치를 통째로 옮겨도 형상 동일", CustomShape.fromParts(moved, 32).encode().equals(cs.encode()));
+        java.util.List<BoxPart> overlap = new java.util.ArrayList<>();
+        overlap.add(new BoxPart("a", 0, 0, 0, 100, 100, 100, 0xFF0000));
+        overlap.add(new BoxPart("b", 0, 0, 0, 100, 100, 100, 0x0000FF));
+        check("부품: 나중 부품 색이 덮음", CustomShape.fromParts(overlap, 8).getRgb(0, 0, 0) == 0x0000FF);
+        check("부품: 빈 목록은 null", CustomShape.fromParts(new java.util.ArrayList<>(), 32) == null);
+        for (String name : new String[]{"의자", "책상", "책장", "소파"}) {
+            CustomShape ps = CustomShape.fromParts(BoxPart.preset(name), 32);
+            check("부품: 예시 '" + name + "' 생성 + 저장 왕복", ps != null && !ps.isEmpty()
+                    && CustomShape.decode(ps.encode()).encode().equals(ps.encode()));
+        }
+
         System.out.println(failures == 0 ? "\n모든 검사 통과" : "\n실패 " + failures + "건");
         System.exit(failures == 0 ? 0 : 1);
     }

@@ -20,13 +20,15 @@ import java.util.function.BiConsumer;
  */
 public class CatalogPanel extends JPanel {
 
-    private static final Color BG = new Color(0x26, 0x2c, 0x36);
-    private static final Color CARD = new Color(0x30, 0x36, 0x3d);
-    private static final Color CARD_HOVER = new Color(0x3b, 0x43, 0x4e);
-    private static final Color LINE = new Color(0x48, 0x4f, 0x58);
-    private static final Color ACCENT = new Color(0x58, 0xa6, 0xff);
-    private static final Color TEXT = new Color(0xe6, 0xed, 0xf3);
-    private static final Color SUB = new Color(0x8b, 0x94, 0x9e);
+    // 밝은 테마: 바깥 툴바·도면 화면과 같은 계열 (툴바 바탕 #F0F0F0, 도면 격자선 연회색, 툴바 파란 글자 #0969DA)
+    private static final Color BG = new Color(0xF0, 0xF0, 0xF0);
+    private static final Color CARD = Color.WHITE;
+    private static final Color CARD_HOVER = new Color(0xE8, 0xF1, 0xFB);
+    private static final Color LINE = new Color(0xCD, 0xD2, 0xDC);
+    private static final Color ACCENT = new Color(0x09, 0x69, 0xDA);
+    private static final Color TEXT = new Color(0x24, 0x29, 0x2F);
+    private static final Color SUB = new Color(0x6E, 0x77, 0x81);
+    private static final Color GREEN = new Color(0x1A, 0x6B, 0x2C);   // 툴바의 "문 통과 여부 확인"과 같은 초록
 
     private final Map<Furniture.Type, Card> cards = new EnumMap<>(Furniture.Type.class);
     private Furniture.Type active;
@@ -58,6 +60,7 @@ public class CatalogPanel extends JPanel {
         list.setLayout(new BoxLayout(list, BoxLayout.Y_AXIS));
         list.setBorder(BorderFactory.createEmptyBorder(4, 14, 14, 14));
         for (Furniture.Type type : Furniture.Type.values()) {
+            if (type == Furniture.Type.CUSTOM) continue;
             Card card = new Card(type, onPick);
             cards.put(type, card);
             list.add(card);
@@ -75,18 +78,42 @@ public class CatalogPanel extends JPanel {
         add(scroll, BorderLayout.CENTER);
     }
 
+    private final JPanel southActions = new JPanel(new GridLayout(0, 1, 0, 0));
+
     public void setOnRecommendAction(Runnable onRecommendAction) {
-        JButton recBtn = new JButton("🔍 이케아 실시간 맞춤 추천");
-        recBtn.setFocusable(false);
-        recBtn.setBackground(CARD);
-        recBtn.setForeground(ACCENT);
-        recBtn.setBorder(BorderFactory.createCompoundBorder(
+        addSouthButton("[IKEA] 실시간 가구 추천", ACCENT, onRecommendAction);
+    }
+
+    public void setOnCustomFurnitureAction(Runnable onCustomAction) {
+        addSouthButton("부품으로 가구 만들기", GREEN, onCustomAction);
+    }
+
+    private void addSouthButton(String text, Color fg, Runnable action) {
+        // 윈도우 기본 버튼 모양은 setBackground를 무시해서 흰색으로 나오므로, 배경을 직접 칠해 카드와 색을 맞춘다
+        JButton btn = new JButton(text) {
+            @Override
+            protected void paintComponent(Graphics g) {
+                g.setColor(getModel().isPressed() ? BG : getModel().isRollover() ? CARD_HOVER : CARD);
+                g.fillRect(0, 0, getWidth(), getHeight());
+                super.paintComponent(g);
+            }
+        };
+        btn.setContentAreaFilled(false);
+        btn.setRolloverEnabled(true);
+        btn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        btn.setFocusable(false);
+        btn.setForeground(fg);
+        btn.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(1, 0, 0, 0, LINE),
-                BorderFactory.createEmptyBorder(12, 14, 12, 14)
+                BorderFactory.createEmptyBorder(11, 14, 11, 14)
         ));
-        recBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        recBtn.addActionListener(e -> onRecommendAction.run());
-        add(recBtn, BorderLayout.SOUTH);
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        btn.addActionListener(e -> action.run());
+        southActions.setBackground(BG);
+        southActions.add(btn);
+        if (southActions.getParent() == null) {
+            add(southActions, BorderLayout.SOUTH);
+        }
         revalidate();
     }
 

@@ -1,12 +1,19 @@
 package com.roomplanner.ui;
 
+import com.roomplanner.model.CustomShape;
 import com.roomplanner.model.Furniture;
 
 import javafx.scene.Group;
 import javafx.scene.paint.Color;
 import javafx.scene.paint.PhongMaterial;
 import javafx.scene.shape.Box;
+import javafx.scene.shape.CullFace;
+import javafx.scene.shape.MeshView;
+import javafx.scene.shape.TriangleMesh;
 import javafx.scene.transform.Rotate;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * 가구 6종의 3D 모델 — 기존 FurnitureItem의 Box 조합을 mm 단위로 옮긴 것.
@@ -22,13 +29,16 @@ final class FurnitureModels {
         double w = f.getWidth(), d = f.getDepth(), h = f.getHeight();
         PhongMaterial main = material(Color.web(String.format("#%06X", f.getRgb())));
 
-        switch (f.getType()) {
+        if (f.getCustomShape() != null && !f.getCustomShape().isEmpty()) {
+            custom(g, f.getCustomShape(), w, d, h, main);   // 조립해서 바꾼 가구는 종류와 상관없이 그 형상으로
+        } else switch (f.getType()) {
             case BED -> bed(g, w, d, h, main);
             case DESK -> desk(g, w, d, h, main);
             case CHAIR -> chair(g, w, d, h, main);
             case WARDROBE -> wardrobe(g, w, d, h, main);
             case SOFA -> sofa(g, w, d, h, main);
             case TV_STAND -> tvStand(g, w, d, h, main);
+            case CUSTOM -> custom(g, f.getCustomShape(), w, d, h, main);
         }
 
         if (colliding) {   // 겹친 가구는 빨간 반투명 상자로 감싼다
@@ -98,6 +108,87 @@ final class FurnitureModels {
         box(g, 60, 120, 60, 0, -490, 0, material(Color.DARKGRAY));            // TV 봉
         double tvH = Math.max(100, h - 550);
         box(g, w * 0.75, tvH, 40, 0, -400 - tvH / 2 - 100, 0, material(Color.web("#151515")));   // TV 화면
+    }
+
+    /** 전개도 실루엣 교집합(CustomShape) 복셀을 노출 면만 추출해 색상별 TriangleMesh로 구성한다. */
+    private static void custom(Group g, CustomShape shape, double w, double d, double h, PhongMaterial fallback) {
+        if (shape == null || shape.isEmpty()) {
+            box(g, w, h, d, 0, -h / 2, 0, fallback);
+            return;
+        }
+        int nx = shape.getNx(), ny = shape.getNy(), nz = shape.getNz();
+        float sx = (float) (w / nx);
+        float sy = (float) (h / ny);
+        float sz = (float) (d / nz);
+        float ox = (float) (-w / 2.0);
+        float oz = (float) (-d / 2.0);
+
+        Map<Integer, TriangleMesh> meshes = new HashMap<>();
+
+        for (int iy = 0; iy < ny; iy++) {
+            float yBot = -iy * sy;         // 바닥 쪽 (값이 더 큼)
+            float yTop = -(iy + 1) * sy;   // 위쪽 (값이 더 작음, JavaFX는 -Y가 위)
+            for (int iz = 0; iz < nz; iz++) {
+                float z0 = oz + iz * sz;
+                float z1 = z0 + sz;
+                for (int ix = 0; ix < nx; ix++) {
+                    if (!shape.isFilled(ix, iy, iz)) continue;
+                    int rgb = shape.getRgb(ix, iy, iz);
+                    TriangleMesh mesh = meshes.computeIfAbsent(rgb, k -> {
+                        TriangleMesh m = new TriangleMesh();
+                        m.getTexCoords().addAll(0f, 0f);
+                        return m;
+                    });
+                    float x0 = ox + ix * sx;
+                    float x1 = x0 + sx;
+
+                    // 6방향 이웃이 비어 있을 때만 면(quad = 2 triangles)을 생성
+                    if (!shape.isFilled(ix, iy + 1, iz)) { // +Top (-Y)
+                        addQuad(mesh, x0, yTop, z0, x1, yTop, z0, x1, yTop, z1, x0, yTop, z1);
+                    }
+                    if (!shape.isFilled(ix, iy - 1, iz)) { // -Bottom (+Y)
+                        addQuad(mesh, x0, yBot, z1, x1, yBot, z1, x1, yBot, z0, x0, yBot, z0);
+                    }
+                    if (!shape.isFilled(ix, iy, iz + 1)) { // +Front (+Z)
+                        addQuad(mesh, x0, yTop, z1, x1, yTop, z1, x1, yBot, z1, x0, yBot, z1);
+                    }
+                    if (!shape.isFilled(ix, iy, iz - 1)) { // -Back (-Z)
+                        addQuad(mesh, x1, yTop, z0, x0, yTop, z0, x0, yBot, z0, x1, yBot, z0);
+                    }
+                    if (!shape.isFilled(ix + 1, iy, iz)) { // +Right (+X)
+                        addQuad(mesh, x1, yTop, z1, x1, yTop, z0, x1, yBot, z0, x1, yBot, z1);
+                    }
+                    if (!shape.isFilled(ix - 1, iy, iz)) { // -Left (-X)
+                        addQuad(mesh, x0, yTop, z0, x0, yTop, z1, x0, yBot, z1, x0, yBot, z0);
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<Integer, TriangleMesh> entry : meshes.entrySet()) {
+            MeshView mv = new MeshView(entry.getValue());
+            mv.setCullFace(CullFace.NONE);
+            mv.setMaterial(material(Color.web(String.format("#%06X", entry.getKey()))));
+            g.getChildren().add(mv);
+        }
+    }
+
+    private static void addQuad(TriangleMesh m,
+                                float x0, float y0, float z0,
+                                float x1, float y1, float z1,
+                                float x2, float y2, float z2,
+                                float x3, float y3, float z3) {
+        int base = m.getPoints().size() / 3;
+        m.getPoints().addAll(
+                x0, y0, z0,
+                x1, y1, z1,
+                x2, y2, z2,
+                x3, y3, z3
+        );
+        m.getFaces().addAll(
+                base, 0, base + 1, 0, base + 2, 0,
+                base, 0, base + 2, 0, base + 3, 0
+        );
     }
 
     /** 가운데가 (x, y, z)인 상자 하나를 그룹에 추가. */

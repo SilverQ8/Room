@@ -1,9 +1,6 @@
 package com.roomplanner.ui;
 
-import com.roomplanner.model.Furniture;
-import com.roomplanner.model.Plan;
-import com.roomplanner.model.PlanIO;
-import com.roomplanner.model.SamplePlan;
+import com.roomplanner.model.*;
 import com.roomplanner.service.IkeaShoppingService;
 
 import javax.swing.*;
@@ -12,7 +9,9 @@ import java.awt.*;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /** 메인 창: 상단 도구 모음(2줄) + [2D 도면 | 3D 입체] 탭 + 하단 상태줄. */
@@ -71,6 +70,8 @@ public class MainFrame extends JFrame {
         add(tabs, BorderLayout.CENTER);
         add(statusLabel, BorderLayout.SOUTH);
 
+        editor.setAssemblyHandler(this::editSelectedFurniture);
+        catalog.setOnCustomFurnitureAction(this::openNewFurnitureDialog);
         catalog.setOnRecommendAction(this::openRecommendationDialog);
 
         toolButtons.get(PlanEditor.Tool.SELECT).setSelected(true);
@@ -154,18 +155,110 @@ public class MainFrame extends JFrame {
         addButton(bar, "불러오기", this::load);
 
         bar.addSeparator();
-        JButton recBtn = new JButton("🔍 이케아 가구 쇼핑 추천");
+        JCheckBox fade = new JCheckBox("보는 쪽 벽 투명(3D)", true);
+        fade.setFocusable(false);
+        fade.setToolTipText("3D에서 카메라와 마주 보는 바깥벽을 반투명하게 해서 방 안이 보이게 합니다");
+        fade.addActionListener(e -> viewer.setFadeFacingWalls(fade.isSelected()));
+        bar.add(fade);
+        bar.addSeparator();
+        JButton customBtn = new JButton("가구 조립/만들기");
+        customBtn.setToolTipText("가구를 선택하고 누르면 그 가구를 조립 화면에서 고치고, 선택이 없으면 새로 만듭니다 (단축키 E)");
+        customBtn.setFocusable(false);
+        customBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        customBtn.setForeground(new Color(0x6f, 0x42, 0xc1));
+        customBtn.addActionListener(e -> openCustomFurnitureDialog());
+        bar.add(customBtn);
+
+        JButton recBtn = new JButton("[IKEA] 가구 추천 검색");
         recBtn.setFocusable(false);
-        recBtn.setFont(recBtn.getFont().deriveFont(Font.BOLD, 12f));
-        recBtn.setForeground(new Color(0x58, 0xa6, 0xff));
+        recBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        recBtn.setForeground(new Color(0x09, 0x69, 0xda));
         recBtn.addActionListener(e -> openRecommendationDialog());
         bar.add(recBtn);
+
+        JButton simBtn = new JButton("🚪 문 통과 여부 확인");
+        simBtn.setFocusable(false);
+        simBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        simBtn.setForeground(new Color(0x1a, 0x6b, 0x2c));
+        simBtn.addActionListener(e -> openDoorPassageCheckDialog());
+        bar.add(simBtn);
 
         return bar;
     }
 
+    private void openDoorPassageCheckDialog() {
+        Plan plan = editor.getPlan();
+        List<Opening> doors = plan.getOpenings().stream()
+                .filter(o -> o.type() == Opening.Type.DOOR)
+                .toList();
+
+        if (doors.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "도면에 문이 없습니다.\n문(D) 도구를 이용해 벽에 문을 먼저 배치해 주세요.",
+                    "문 없음", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        List<Furniture> furnitures = plan.getFurniture();
+        if (furnitures.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "도면에 배치된 가구가 없습니다.\n카탈로그나 추천 검색을 통해 가구를 먼저 배치해 주세요.",
+                    "가구 없음", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        Furniture selectedFurniture = (editor.getSelected() instanceof Furniture f) ? f : furnitures.get(0);
+        final Furniture fRef = selectedFurniture;
+        Opening nearestDoor = doors.stream().min(Comparator.comparingDouble(d -> {
+            Point2D dCenter = d.wall().pointAt(d.offset() + d.width() / 2.0);
+            return Math.hypot(dCenter.x() - fRef.getX(), dCenter.y() - fRef.getY());
+        })).orElse(doors.get(0));
+
+        DoorPassageCheckDialog dlg = new DoorPassageCheckDialog(this, plan, furnitures, doors, selectedFurniture, nearestDoor);
+        dlg.setVisible(true);
+    }
+
+    /** 기본은 부품 조립 창. 곡선 등 자유로운 모양은 그 창의 "전개도로 그리기(고급)"으로 넘어간다. */
+    private void openCustomFurnitureDialog() {
+        if (editor.getSelected() instanceof Furniture target) {   // 가구를 선택해 둔 상태면 그 가구에서 바로 시작
+            editSelectedFurniture(target);
+            return;
+        }
+        openNewFurnitureDialog();
+    }
+
+    /** 선택과 상관없이 항상 새 가구를 만든다 (카탈로그의 "부품으로 가구 만들기"). */
+    private void openNewFurnitureDialog() {
+        PartsFurnitureDialog dlg = new PartsFurnitureDialog(this, this::placeCustomFurniture, this::openNetFurnitureDialog);
+        dlg.setVisible(true);
+    }
+
+    /** 도면의 가구를 조립 화면으로 불러와 고친다. 전개도로 그린 가구는 부품 정보가 없어서 상자로 바뀌므로 먼저 확인한다. */
+    public void editSelectedFurniture(Furniture target) {
+        tabs.setSelectedIndex(0);
+        if (target.getCustomShape() != null && target.getParts() == null) {
+            int ok = JOptionPane.showConfirmDialog(this,
+                    "'" + target.getName() + "'은(는) 전개도로 그린 가구라 부품 정보가 없습니다.\n"
+                  + "조립 화면에서는 같은 크기의 상자 하나에서 다시 시작하며, 적용하면 기존 모양이 바뀝니다.\n계속할까요?",
+                    "조립으로 고치기", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (ok != JOptionPane.OK_OPTION) return;
+        }
+        new PartsFurnitureDialog(this, target, result -> editor.applyAssembly(target, result)).setVisible(true);
+        editor.requestFocusInWindow();
+    }
+
+    private void openNetFurnitureDialog() {
+        new CustomFurnitureDialog(this, this::placeCustomFurniture).setVisible(true);
+    }
+
+    private void placeCustomFurniture(Furniture f) {
+        tabs.setSelectedIndex(0);
+        editor.addCustomFurnitureAtCenter(f);
+        editor.requestFocusInWindow();
+    }
+
     private void openRecommendationDialog() {
-        RecommendationDialog dlg = new RecommendationDialog(this, shoppingService, f -> {
+        RecommendationDialog dlg = new RecommendationDialog(this, editor.getPlan(), shoppingService, f -> {
             tabs.setSelectedIndex(0);
             editor.addCustomFurnitureAtCenter(f);
             editor.requestFocusInWindow();

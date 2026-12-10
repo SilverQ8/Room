@@ -65,7 +65,9 @@ public class PlanEditor extends JPanel {
     private Point2D cursor;                                  // 보정된 마우스 위치
     private SnapKind snapKind = SnapKind.NONE;
     private final StringBuilder input = new StringBuilder(); // 숫자로 입력 중인 길이
-    private Object selected;                                 // Wall / Room / Opening
+    private final List<Wall> chainWalls = new ArrayList<>();   // 지금 그리고 있는 벽들
+    private Consumer<Furniture> assemblyHandler;
+    private Object selected;                               // Wall / Room / Opening
     private Opening ghost;                                   // 문/창 배치 미리보기
 
     // ---- 가구 ----
@@ -155,6 +157,8 @@ public class PlanEditor extends JPanel {
     }
 
     public void setSelectionListener(Consumer<Object> l) { selectionListener = l; }
+
+    public Object getSelected() { return selected; }
 
     public void setSelected(Object obj) {
         selected = obj;
@@ -255,14 +259,31 @@ public class PlanEditor extends JPanel {
         return placed;
     }
 
-    /** 외부(쇼핑 추천 등)에서 커스텀 치수/이름으로 생성된 가구를 중앙에 배치하고 선택한다. */
+    /** 외부(쇼핑 추천, 전개도 제작 등)에서 커스텀 치수/이름으로 생성된 가구를 중앙 빈 자리에 배치하고 선택한다. */
     public Furniture addCustomFurnitureAtCenter(Furniture custom) {
         Point2D center = screenToWorld(getWidth() / 2.0, getHeight() / 2.0);
         double baseX = gridSnap ? snap(center.x(), 100) : center.x();
         double baseY = gridSnap ? snap(center.y(), 100) : center.y();
 
-        custom.setX(baseX);
-        custom.setY(baseY);
+        double step = 500;
+        double bestX = baseX, bestY = baseY;
+        search:
+        for (int ring = 0; ring <= 8; ring++) {
+            for (int dx = -ring; dx <= ring; dx++) {
+                for (int dy = -ring; dy <= ring; dy++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) != ring) continue;
+                    custom.setX(baseX + dx * step);
+                    custom.setY(baseY + dy * step);
+                    if (!plan.collides(custom)) {
+                        bestX = custom.getX();
+                        bestY = custom.getY();
+                        break search;
+                    }
+                }
+            }
+        }
+        custom.setX(bestX);
+        custom.setY(bestY);
 
         pushUndo();
         setTool(Tool.SELECT);
@@ -291,8 +312,38 @@ public class PlanEditor extends JPanel {
         }
     }
 
+    /**
+     * 문/창문을 도면에 넣는다. 같은 벽에서 같은 종류와 겹치면 하나로 합친다
+     * (범위는 합집합, 높이는 큰 쪽, 창문 아래 높이는 낮은 쪽).
+     */
+    private Opening addMerged(Opening o) {
+        Opening merged = o;
+        boolean again = true;
+        while (again) {
+            again = false;
+            for (Opening other : plan.openingsOf(merged.wall())) {
+                if (other.type() == merged.type() && merged.overlaps(other)) {
+                    double start = Math.min(merged.offset(), other.offset());
+                    double end = Math.max(merged.endOffset(), other.endOffset());
+                    double sill = Math.min(merged.sill(), other.sill());
+                    double top = Math.max(merged.sill() + merged.height(), other.sill() + other.height());
+                    plan.removeOpening(other);
+                    merged = new Opening(merged.type(), merged.wall(), start, end - start, sill, top - sill);
+                    again = true;
+                    break;
+                }
+            }
+        }
+        plan.addOpening(merged);
+        return merged;
+    }
+
     /** 선택된 벽이나 가구의 크기/길이(mm)를 입력창으로 바꾼다. */
     public void resizeSelected() {
+        if (selected instanceof Opening o) {
+            resizeOpening(o);
+            return;
+        }
         if (selected instanceof Wall w) {
             JSpinner lenSpin = new JSpinner(new SpinnerNumberModel((int) Math.round(w.length()), 50, 50000, 100));
             JSpinner thickSpin = new JSpinner(new SpinnerNumberModel((int) Math.round(w.thickness()), 50, 1000, 10));
@@ -334,9 +385,53 @@ public class PlanEditor extends JPanel {
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (ok != JOptionPane.OK_OPTION) return;
         pushUndo();
-        f.setWidth(((Number) w.getValue()).doubleValue());
-        f.setDepth(((Number) d.getValue()).doubleValue());
-        f.setHeight(((Number) h.getValue()).doubleValue());
+        f.resize(((Number) w.getValue()).doubleValue(),
+                 ((Number) d.getValue()).doubleValue(),
+                 ((Number) h.getValue()).doubleValue());   // 조립한 가구는 부품도 같은 비율로 변한다
+        repaint();
+    }
+
+    /** 문/창문의 폭·높이(창문은 아래 높이도)를 입력창으로 바꾼다. 위치는 왼쪽 끝을 유지하고, 벽 밖으로 나가면 안쪽으로 민다. */
+    private void resizeOpening(Opening o) {
+        boolean door = o.type() == Opening.Type.DOOR;
+        double len = o.wall().length();
+        JSpinner wSp = new JSpinner(new SpinnerNumberModel((int) Math.round(o.width()), 300, (int) Math.max(300, len), 50));
+        JSpinner hSp = new JSpinner(new SpinnerNumberModel((int) Math.round(o.height()), 300, 4000, 50));
+        JSpinner sSp = new JSpinner(new SpinnerNumberModel((int) Math.round(o.sill()), 0, 3000, 50));
+        JPanel panel = new JPanel(new GridLayout(0, 2, 6, 6));
+        panel.add(new JLabel("폭 (mm)")); panel.add(wSp);
+        panel.add(new JLabel("높이 (mm)")); panel.add(hSp);
+        if (!door) { panel.add(new JLabel("바닥에서 아래까지 (mm)")); panel.add(sSp); }
+        int ok = JOptionPane.showConfirmDialog(this, panel, (door ? "문" : "창문") + " 크기",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (ok != JOptionPane.OK_OPTION) return;
+        double width = Math.min(len, ((Number) wSp.getValue()).doubleValue());
+        double height = Math.min(((Number) hSp.getValue()).doubleValue(), o.wall().height());
+        double sill = door ? 0 : ((Number) sSp.getValue()).doubleValue();
+        double offset = Math.max(0, Math.min(o.offset(), len - width));
+        Opening resized = new Opening(o.type(), o.wall(), offset, width, sill, height);
+        for (Opening other : plan.getOpenings()) {
+            if (other != o && other.type() != resized.type() && resized.overlaps(other)) {
+                JOptionPane.showMessageDialog(this, "다른 종류(문/창문)와 겹쳐서 이 크기로 바꿀 수 없습니다.");
+                return;
+            }
+        }
+        pushUndo();
+        plan.removeOpening(o);
+        selected = addMerged(resized);   // 같은 종류와 겹치면 합쳐진다
+        repaint();
+    }
+
+    /** 조립 화면에서 고친 결과(result)를 도면의 가구(target)에 덮어쓴다. 위치와 회전은 그대로 둔다. */
+    public void applyAssembly(Furniture target, Furniture result) {
+        pushUndo();
+        target.setName(result.getName());
+        target.setWidth(result.getWidth());
+        target.setDepth(result.getDepth());
+        target.setHeight(result.getHeight());
+        target.setRgb(result.getRgb());
+        target.setCustomShape(result.getCustomShape());
+        target.setParts(result.getParts());
         repaint();
     }
 
@@ -451,19 +546,76 @@ public class PlanEditor extends JPanel {
     private void commitPoint(Point2D p) {
         Point2D start = lastPoint();
         if (start == null) {
+            chainWalls.clear();
             chain.add(p);
             return;
         }
         if (p.distanceTo(start) < 1) return;   // 길이 0인 벽 방지
         pushUndo();
-        plan.addWall(new Wall(start, p, wallThickness, wallHeight));
+        Wall added = new Wall(start, p, wallThickness, wallHeight);
+        plan.addWall(added);
+        chainWalls.add(added);
         if (chain.size() >= 3 && p.distanceTo(chain.get(0)) < 1) {
             int n = roomCounter++;
             plan.addRoom(new Room("방 " + n, PALETTE[(n - 1) % PALETTE.length], new ArrayList<>(chain)));
             chain.clear();
-        } else {
-            chain.add(p);
+            chainWalls.clear();
+            return;
         }
+        chain.add(p);
+        // 이미 있는 벽으로 시작점까지 이어져 있으면 거기서 방을 닫는다 (기존 벽에 붙여 방을 늘릴 때)
+        List<Point2D> back = pathThroughExistingWalls(p, chain.get(0));
+        if (back != null && chain.size() + back.size() - 2 >= 3) {
+            List<Point2D> corners = new ArrayList<>(chain.subList(0, chain.size()));   // 시작점 ... p
+            for (int i = 1; i < back.size() - 1; i++) corners.add(back.get(i));        // p와 시작점 사이의 기존 벽 꼭짓점
+            int n = roomCounter++;
+            plan.addRoom(new Room("방 " + n, PALETTE[(n - 1) % PALETTE.length], corners));
+            chain.clear();
+            chainWalls.clear();
+        }
+    }
+
+    /**
+     * 지금 그리고 있는 벽을 뺀 기존 벽들만 따라서 from → to 로 가는 가장 짧은 길(점 목록, 양 끝 포함).
+     * 시작점과 같은 점에서 출발하는 경우나 길이 없으면 null.
+     */
+    private List<Point2D> pathThroughExistingWalls(Point2D from, Point2D to) {
+        List<Point2D> nodes = new ArrayList<>();
+        List<List<Integer>> adj = new ArrayList<>();
+        for (Wall w : plan.getWalls()) {
+            if (chainWalls.contains(w)) continue;
+            int a = nodeIndex(nodes, adj, w.start()), b = nodeIndex(nodes, adj, w.end());
+            if (a != b) { adj.get(a).add(b); adj.get(b).add(a); }
+        }
+        int s = findNode(nodes, from), t = findNode(nodes, to);
+        if (s < 0 || t < 0 || s == t) return null;
+        int[] prev = new int[nodes.size()];
+        java.util.Arrays.fill(prev, -2);
+        prev[s] = -1;
+        java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
+        q.add(s);
+        while (!q.isEmpty() && prev[t] == -2) {
+            int u = q.poll();
+            for (int v : adj.get(u)) if (prev[v] == -2) { prev[v] = u; q.add(v); }
+        }
+        if (prev[t] == -2) return null;
+        List<Point2D> path = new ArrayList<>();
+        for (int v = t; v != -1; v = prev[v]) path.add(nodes.get(v));
+        java.util.Collections.reverse(path);
+        return path;
+    }
+
+    private static int findNode(List<Point2D> nodes, Point2D p) {
+        for (int i = 0; i < nodes.size(); i++) if (nodes.get(i).distanceTo(p) < 1) return i;
+        return -1;
+    }
+
+    private static int nodeIndex(List<Point2D> nodes, List<List<Integer>> adj, Point2D p) {
+        int i = findNode(nodes, p);
+        if (i >= 0) return i;
+        nodes.add(p);
+        adj.add(new ArrayList<>());
+        return nodes.size() - 1;
     }
 
     private void finishChain() {
@@ -558,7 +710,7 @@ public class PlanEditor extends JPanel {
         Opening o = Opening.place(tool == Tool.DOOR ? Opening.Type.DOOR : Opening.Type.WINDOW, wall, wall.alongOf(p));
         if (o == null) return;
         for (Opening other : plan.openingsOf(wall)) {
-            if (o.overlaps(other)) return;
+            if (o.overlaps(other) && other.type() != o.type()) return;   // 같은 종류끼리 겹치면 합쳐지고, 다른 종류는 안 된다
         }
         ghost = o;
     }
@@ -608,6 +760,12 @@ public class PlanEditor extends JPanel {
                             }
                         }
                         setSelected(pick(w));
+                        if (e.getClickCount() == 2 && (selected instanceof Furniture || selected instanceof Opening)) {
+                            // 가구/문/창문 더블 클릭 → 크기 조절 창. (눌린 상태에서 창을 띄우면 뗌 이벤트를 놓치므로 나중에 실행)
+                            SwingUtilities.invokeLater(PlanEditor.this::resizeSelected);
+                            repaint();
+                            return;
+                        }
                         if (selected instanceof Furniture f) {   // 가구는 잡고 끌 수 있다
                             dragging = f;
                             dragOffset = new Point2D(f.getX() - w.x(), f.getY() - w.y());
@@ -626,8 +784,7 @@ public class PlanEditor extends JPanel {
                         updateGhost(e.getX(), e.getY());
                         if (ghost != null) {
                             pushUndo();
-                            plan.addOpening(ghost);
-                            selected = ghost;
+                            selected = addMerged(ghost);
                             ghost = null;
                         }
                     }
@@ -750,7 +907,13 @@ public class PlanEditor extends JPanel {
         bind(JComponent.WHEN_FOCUSED, "C", this::recolorSelected);
         bind(JComponent.WHEN_FOCUSED, "N", this::renameSelected);
         bind(JComponent.WHEN_FOCUSED, "R", this::rotateSelected);
+        bind(JComponent.WHEN_FOCUSED, "E", () -> {
+            if (selected instanceof Furniture f && assemblyHandler != null) assemblyHandler.accept(f);
+        });
     }
+
+    /** 선택한 가구를 조립 화면에서 고치는 동작 (E키). 창은 MainFrame이 띄운다. */
+    public void setAssemblyHandler(Consumer<Furniture> h) { assemblyHandler = h; }
 
     private void bind(int condition, String keyStroke, Runnable action) {
         String name = "action:" + keyStroke;
@@ -792,6 +955,7 @@ public class PlanEditor extends JPanel {
         if (tool == Tool.FURNITURE && ghostFurniture != null && cursor != null) {
             drawFurniture(g, ghostFurniture, true, plan.collides(ghostFurniture), false);
         }
+        drawSelectedWallOverlay(g);
         drawPreview(g);
         drawHud(g);
         g.dispose();
@@ -858,29 +1022,33 @@ public class PlanEditor extends JPanel {
             g.setColor(w == selected ? SELECT_COLOR : WALL_COLOR);
             g.draw(new Line2D.Double(sx(w.start().x()), sy(w.start().y()), sx(w.end().x()), sy(w.end().y())));
         }
-        if (selected instanceof Wall w) {
-            // 선택된 벽의 양 끝점에 길이 조절 핸들(원) 표시
-            double r = 6;
-            g.setColor(SELECT_COLOR);
-            g.fill(new Ellipse2D.Double(sx(w.start().x()) - r, sy(w.start().y()) - r, r * 2, r * 2));
-            g.fill(new Ellipse2D.Double(sx(w.end().x()) - r, sy(w.end().y()) - r, r * 2, r * 2));
-            g.setColor(Color.WHITE);
-            g.setStroke(new BasicStroke(1.5f));
-            g.draw(new Ellipse2D.Double(sx(w.start().x()) - r, sy(w.start().y()) - r, r * 2, r * 2));
-            g.draw(new Ellipse2D.Double(sx(w.end().x()) - r, sy(w.end().y()) - r, r * 2, r * 2));
+    }
 
-            // 벽 중앙에 길이 치수 텍스트 표시
-            Point2D mid = w.pointAt(w.length() / 2.0);
-            String dim = String.format("%,d mm (두께 %,d mm)", Math.round(w.length()), Math.round(w.thickness()));
-            FontMetrics fm = g.getFontMetrics();
-            int tw = fm.stringWidth(dim);
-            g.setColor(new Color(255, 255, 255, 230));
-            g.fillRect((int) sx(mid.x()) - tw / 2 - 4, (int) sy(mid.y()) - fm.getAscent() - 2, tw + 8, fm.getHeight() + 4);
-            g.setColor(new Color(20, 20, 25));
-            g.drawRect((int) sx(mid.x()) - tw / 2 - 4, (int) sy(mid.y()) - fm.getAscent() - 2, tw + 8, fm.getHeight() + 4);
-            g.setColor(SELECT_COLOR);
-            g.drawString(dim, (float) (sx(mid.x()) - tw / 2.0), (float) sy(mid.y()));
-        }
+    /** 선택된 벽의 끝점 핸들과 치수 라벨을 문/가구 위에 최상단으로 그린다. */
+    private void drawSelectedWallOverlay(Graphics2D g) {
+        if (!(selected instanceof Wall w)) return;
+
+        double r = 6;
+        g.setColor(SELECT_COLOR);
+        g.fill(new Ellipse2D.Double(sx(w.start().x()) - r, sy(w.start().y()) - r, r * 2, r * 2));
+        g.fill(new Ellipse2D.Double(sx(w.end().x()) - r, sy(w.end().y()) - r, r * 2, r * 2));
+        g.setColor(Color.WHITE);
+        g.setStroke(new BasicStroke(1.5f));
+        g.draw(new Ellipse2D.Double(sx(w.start().x()) - r, sy(w.start().y()) - r, r * 2, r * 2));
+        g.draw(new Ellipse2D.Double(sx(w.end().x()) - r, sy(w.end().y()) - r, r * 2, r * 2));
+
+        // 벽 중앙에 길이 치수 텍스트 표시
+        Point2D mid = w.pointAt(w.length() / 2.0);
+        String dim = String.format("%,d mm (두께 %,d mm)", Math.round(w.length()), Math.round(w.thickness()));
+        FontMetrics fm = g.getFontMetrics();
+        int tw = fm.stringWidth(dim);
+        g.setColor(new Color(255, 255, 255, 240));
+        g.fillRect((int) sx(mid.x()) - tw / 2 - 4, (int) sy(mid.y()) - fm.getAscent() - 2, tw + 8, fm.getHeight() + 4);
+        g.setColor(new Color(20, 20, 25));
+        g.setStroke(new BasicStroke(1f));
+        g.drawRect((int) sx(mid.x()) - tw / 2 - 4, (int) sy(mid.y()) - fm.getAscent() - 2, tw + 8, fm.getHeight() + 4);
+        g.setColor(SELECT_COLOR);
+        g.drawString(dim, (float) (sx(mid.x()) - tw / 2.0), (float) sy(mid.y()));
     }
 
     private void drawOpening(Graphics2D g, Opening o, boolean isGhost, boolean isSelected) {
@@ -926,8 +1094,39 @@ public class PlanEditor extends JPanel {
         Path2D.Double path = screenPath(c);
         Color base = new Color(f.getRgb());
         int alpha = isGhost ? 110 : 215;
-        g.setColor(bad ? new Color(235, 70, 70, alpha) : new Color(base.getRed(), base.getGreen(), base.getBlue(), alpha));
-        g.fill(path);
+
+        com.roomplanner.model.CustomShape shape = f.getCustomShape();
+        if (shape != null && !shape.isEmpty()) {
+            // 커스텀 실루엣 가구: 연한 외곽 배경 + 위에서 본 복셀 실루엣 투영
+            g.setColor(bad ? new Color(235, 70, 70, 80) : new Color(base.getRed(), base.getGreen(), base.getBlue(), 40));
+            g.fill(path);
+
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.translate(sx(f.getX()), sy(f.getY()));
+            g2.rotate(Math.toRadians(f.getRotation()));
+            int nx = shape.getNx(), nz = shape.getNz();
+            double cw = f.getWidth() * scale / nx;
+            double cd = f.getDepth() * scale / nz;
+            double ox = -f.getWidth() * scale / 2.0;
+            double oy = -f.getDepth() * scale / 2.0;
+            for (int iz = 0; iz < nz; iz++) {
+                // 3D iz = nz-1 (앞면 +Z) → 2D 로컬 위쪽(-depth/2)
+                double ry = oy + (nz - 1 - iz) * cd;
+                for (int ix = 0; ix < nx; ix++) {
+                    int argb = shape.topDownColor(ix, iz);
+                    if (argb == 0) continue;
+                    Color vc = bad ? new Color(235, 70, 70, alpha)
+                            : new Color((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF, alpha);
+                    g2.setColor(vc);
+                    g2.fill(new java.awt.geom.Rectangle2D.Double(ox + ix * cw, ry, cw + 0.5, cd + 0.5));
+                }
+            }
+            g2.dispose();
+        } else {
+            g.setColor(bad ? new Color(235, 70, 70, alpha) : new Color(base.getRed(), base.getGreen(), base.getBlue(), alpha));
+            g.fill(path);
+        }
+
         g.setStroke(new BasicStroke(isSelected ? 2.5f : 1.2f));
         g.setColor(isSelected ? SELECT_COLOR : bad ? new Color(170, 0, 0) : new Color(40, 40, 50));
         g.draw(path);

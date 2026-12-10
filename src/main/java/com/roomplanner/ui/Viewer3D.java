@@ -58,6 +58,13 @@ public class Viewer3D extends JFXPanel {
     private final PhongMaterial wallMat = material(Color.web("#ece8e0"));
     private final PhongMaterial glassMat = createGlassMaterial();
     private final PhongMaterial groundMat = material(Color.web("#9fabb6"));
+    private final PhongMaterial fadedWallMat = new PhongMaterial(Color.color(0.93, 0.91, 0.88, 0.13));
+
+    /** 벽 조각 하나와, 그 벽이 바깥쪽을 향하는 방향(도면 좌표의 단위 벡터). */
+    private record WallBox(Box box, double nx, double ny) {}
+    private final List<WallBox> wallBoxes = new ArrayList<>();
+    private double planCx, planCy;
+    private boolean fadeFacingWalls = true;
 
     private static PhongMaterial createGlassMaterial() {
         PhongMaterial m = new PhongMaterial(Color.color(0.65, 0.85, 1.0, 0.38));
@@ -79,6 +86,11 @@ public class Viewer3D extends JFXPanel {
     public void rebuild(Plan plan) {
         String snapshot = PlanIO.toText(plan);   // 스레드 간 안전하게 넘기려고 텍스트 복사본 사용
         Platform.runLater(() -> build(PlanIO.fromText(snapshot)));
+    }
+
+    /** 카메라가 보고 있는 쪽의 벽(시선을 가리는 벽)을 투명하게 할지 정한다. */
+    public void setFadeFacingWalls(boolean on) {
+        Platform.runLater(() -> { fadeFacingWalls = on; updateWallFade(); });
     }
 
     /** 현재 3D 화면을 이미지로 캡처. */
@@ -109,6 +121,7 @@ public class Viewer3D extends JFXPanel {
         camera.setFieldOfView(35);
         // 변환 순서: 카메라를 뒤로 빼고(camDist) → 아래로 기울이고(rotX) → 회전(rotY) → 도면 중심으로 이동(pivot)
         camera.getTransforms().addAll(pivot, rotY, rotX, camDist);
+        rotY.angleProperty().addListener((o, a, b) -> updateWallFade());
 
         AmbientLight ambient = new AmbientLight(Color.gray(0.5));
         light = new PointLight(Color.gray(0.42));
@@ -165,10 +178,6 @@ public class Viewer3D extends JFXPanel {
             world.getChildren().add(FurnitureModels.build(f, colliding.contains(f)));
         }
 
-        // 3. 벽체 (Walls) & 창문 유리(Glasses) 분리 수집
-        List<Box> windowGlasses = new ArrayList<>();
-        for (Wall w : plan.getWalls()) addWall(w, plan.openingsOf(w), windowGlasses);
-
         double cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
         double extent = Math.max(Math.max(maxX - minX, maxY - minY), 3000);
 
@@ -179,6 +188,13 @@ public class Viewer3D extends JFXPanel {
         ground.setTranslateY(12);
         ground.setTranslateZ(-cy);
         world.getChildren().add(ground);
+
+        // 3. 벽체 (Walls) & 창문 유리(Glasses) 분리 수집
+        planCx = cx;
+        planCy = cy;
+        wallBoxes.clear();
+        List<Box> windowGlasses = new ArrayList<>();
+        for (Wall w : plan.getWalls()) addWall(w, plan.openingsOf(w), windowGlasses);
 
         // 5. [중요] 반투명 창문 유리는 깊이 버퍼(Z-Buffer) 가림 현상 방지를 위해 모든 불투명 물체 뒤에 마지막으로 추가
         world.getChildren().addAll(windowGlasses);
@@ -191,6 +207,20 @@ public class Viewer3D extends JFXPanel {
         light.setTranslateX(cx - extent * 0.3);
         light.setTranslateY(-extent * 2 - 4000);
         light.setTranslateZ(-cy - extent * 0.8);
+        updateWallFade();
+    }
+
+    /**
+     * 카메라 쪽을 향한 바깥벽을 반투명으로, 나머지는 원래대로 칠한다.
+     * 카메라의 수평 방향(도면 좌표)은 회전 각 a에 대해 (-sin a, cos a).
+     */
+    private void updateWallFade() {
+        double a = Math.toRadians(rotY.getAngle());
+        double dx = -Math.sin(a), dy = Math.cos(a);
+        for (WallBox wb : wallBoxes) {
+            boolean facing = fadeFacingWalls && wb.nx() * dx + wb.ny() * dy > 0.15;
+            wb.box().setVisible(!facing);   // 보는 쪽 벽은 완전히 숨긴다
+        }
     }
 
     /** 벽 하나를 상자(Box) 조각들로 세운다. 문/창문 부분은 비워 둔다. */
@@ -200,6 +230,10 @@ public class Viewer3D extends JFXPanel {
         double h = w.height(), t = w.thickness();
         double ux = (w.end().x() - w.start().x()) / len, uy = (w.end().y() - w.start().y()) / len;
         double deg = Math.toDegrees(w.angle());
+        // 도면 중심에서 멀어지는 쪽의 법선 = 이 벽의 "바깥쪽"
+        double onx = -uy, ony = ux;
+        double mx = w.start().x() + ux * len / 2 - planCx, my = w.start().y() + uy * len / 2 - planCy;
+        if (mx * onx + my * ony < 0) { onx = -onx; ony = -ony; }
 
         // 조각 = {벽 따라 시작, 끝, 바닥 높이, 윗 높이}
         List<double[]> pieces = new ArrayList<>();
@@ -214,7 +248,10 @@ public class Viewer3D extends JFXPanel {
             if (o.type() == Opening.Type.WINDOW && top > o.sill()) {
                 // 유리창은 따로 모아 모든 불투명 물체 렌더링 후 추가
                 Box glass = createBox(w, ux, uy, deg, a, b, o.sill(), top, t * 0.15, glassMat);
-                if (glass != null) windowGlasses.add(glass);
+                if (glass != null) {
+                    windowGlasses.add(glass);
+                    wallBoxes.add(new WallBox(glass, onx, ony));   // 보는 쪽 벽의 창문 유리도 같이 숨긴다
+                }
             }
             cur = b;
         }
@@ -225,7 +262,10 @@ public class Viewer3D extends JFXPanel {
             double a = p[0] - (p[0] <= 1e-6 ? t / 2 : 0);
             double b = p[1] + (p[1] >= len - 1e-6 ? t / 2 : 0);
             Box wallPiece = createBox(w, ux, uy, deg, a, b, p[2], p[3], t, wallMat);
-            if (wallPiece != null) world.getChildren().add(wallPiece);
+            if (wallPiece != null) {
+                world.getChildren().add(wallPiece);
+                wallBoxes.add(new WallBox(wallPiece, onx, ony));
+            }
         }
     }
 

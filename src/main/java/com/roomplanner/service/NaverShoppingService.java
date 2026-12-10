@@ -109,6 +109,7 @@ public class NaverShoppingService {
             case WARDROBE -> "옷장";
             case SOFA -> "소파";
             case TV_STAND -> "거실장 TV장";
+            case CUSTOM -> "가구";
         };
         sb.append(baseType);
 

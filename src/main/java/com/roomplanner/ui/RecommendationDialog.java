@@ -1,7 +1,12 @@
 package com.roomplanner.ui;
 
 import com.roomplanner.model.Furniture;
+import com.roomplanner.model.Opening;
+import com.roomplanner.model.Plan;
 import com.roomplanner.model.ShoppingProduct;
+import com.roomplanner.service.DoorPassageChecker;
+import com.roomplanner.service.DoorPassageChecker.CheckResult;
+import com.roomplanner.service.DoorPassageChecker.Status;
 import com.roomplanner.service.IkeaShoppingService;
 
 import javax.imageio.ImageIO;
@@ -41,23 +46,36 @@ public class RecommendationDialog extends JDialog {
 
     private final IkeaShoppingService shoppingService;
     private final Consumer<Furniture> onPlaceFurniture;
+    private final List<Opening> doors;
+    private final DoorPassageChecker passageChecker = new DoorPassageChecker();
 
-    private final JComboBox<Furniture.Type> typeCombo = new JComboBox<>(Furniture.Type.values());
+    private final JComboBox<Furniture.Type> typeCombo = new JComboBox<>(
+            java.util.Arrays.stream(Furniture.Type.values()).filter(t -> t != Furniture.Type.CUSTOM).toArray(Furniture.Type[]::new)
+    );
+    private final JComboBox<String> doorCombo = new JComboBox<>();
     private final JTextField keywordField = new JTextField(10);
     private final JTextField widthField = new JTextField(5);
     private final JTextField depthField = new JTextField(5);
     private final JTextField heightField = new JTextField(5);
 
     private final JPanel resultsContainer = new JPanel();
-    private final JLabel statusHeaderLabel = new JLabel("가구 종류와 원하는 수치(cm)를 입력한 후 [추천 검색]을 누르세요.");
-    private final JButton searchBtn = new JButton("🔍 이케아 추천 검색");
+    private final JLabel statusHeaderLabel = new JLabel("가구 종류와 원하는 수치(cm)를 입력한 후 [이케아 추천 검색]을 누르세요.");
+    private final JButton searchBtn = createStyledButton("이케아 추천 검색", IKEA_BLUE, IKEA_YELLOW, 13, true);
 
-    public RecommendationDialog(JFrame parent, IkeaShoppingService shoppingService, Consumer<Furniture> onPlaceFurniture) {
+    private List<ShoppingProduct> lastProducts = List.of();
+    private Furniture.Type lastType;
+    private double lastTargetW, lastTargetD;
+
+    public RecommendationDialog(JFrame parent, Plan plan, IkeaShoppingService shoppingService, Consumer<Furniture> onPlaceFurniture) {
         super(parent, "이케아(IKEA) 가구 규격 추천 및 실시간 검색", true);
         this.shoppingService = shoppingService;
         this.onPlaceFurniture = onPlaceFurniture;
+        this.doors = (plan != null)
+                ? plan.getOpenings().stream().filter(o -> o.type() == Opening.Type.DOOR).toList()
+                : List.of();
 
-        setSize(960, 720);
+        setSize(1040, 740);
+        setMinimumSize(new Dimension(900, 520));
         setLocationRelativeTo(parent);
         setLayout(new BorderLayout());
         getContentPane().setBackground(BG_DARK);
@@ -97,19 +115,37 @@ public class RecommendationDialog extends JDialog {
         JPanel topRow = new JPanel(new BorderLayout());
         topRow.setOpaque(false);
 
-        JLabel titleLbl = new JLabel("🛋️ 이케아(IKEA) 실시간 가구 추천 (근사치 매칭)");
-        titleLbl.setFont(titleLbl.getFont().deriveFont(Font.BOLD, 15f));
+        JLabel titleLbl = new JLabel("[IKEA] 실시간 가구 추천 및 규격 매칭");
+        titleLbl.setFont(new Font("Malgun Gothic", Font.BOLD, 15));
         titleLbl.setForeground(ACCENT_BLUE);
 
-        JLabel noKeyBadge = new JLabel(" ✔️ 별도 API 키 없이 즉시 검색 가능 ");
-        noKeyBadge.setOpaque(true);
-        noKeyBadge.setBackground(new Color(0x1a, 0x40, 0x24));
-        noKeyBadge.setForeground(new Color(0x7e, 0xe7, 0x87));
-        noKeyBadge.setFont(noKeyBadge.getFont().deriveFont(Font.BOLD, 11f));
-        noKeyBadge.setBorder(new LineBorder(new Color(0x23, 0x86, 0x36), 1, true));
+        JPanel topRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        topRight.setOpaque(false);
+
+        JLabel doorLbl = createLabel("통과 판정 기준 문:");
+        doorLbl.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        if (doors.isEmpty()) {
+            doorCombo.addItem("표준 방문 (폭 90 × 높이 210 cm)");
+        } else {
+            for (int i = 0; i < doors.size(); i++) {
+                Opening d = doors.get(i);
+                doorCombo.addItem(String.format("도면 문 #%d (폭 %.0f × 높이 %.0f cm)", i + 1, d.width() / 10.0, d.height() / 10.0));
+            }
+        }
+        doorCombo.setFont(new Font("Malgun Gothic", Font.BOLD, 11));
+        doorCombo.setBackground(Color.WHITE);
+        doorCombo.setForeground(new Color(0x1f, 0x23, 0x28));
+        doorCombo.addActionListener(e -> {
+            if (!lastProducts.isEmpty() && lastType != null) {
+                displayResults(lastProducts, lastType, lastTargetW, lastTargetD);
+            }
+        });
+
+        topRight.add(doorLbl);
+        topRight.add(doorCombo);
 
         topRow.add(titleLbl, BorderLayout.WEST);
-        topRow.add(noKeyBadge, BorderLayout.EAST);
+        topRow.add(topRight, BorderLayout.EAST);
         header.add(topRow);
         header.add(Box.createVerticalStrut(12));
 
@@ -121,30 +157,30 @@ public class RecommendationDialog extends JDialog {
         inputsLeft.setOpaque(false);
 
         inputsLeft.add(createLabel("종류:"));
+        typeCombo.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         inputsLeft.add(typeCombo);
 
         inputsLeft.add(createLabel("키워드:"));
+        keywordField.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         keywordField.setColumns(8);
         keywordField.setToolTipText("예: 원목, 화이트, 코너, 게이밍");
         inputsLeft.add(keywordField);
 
         inputsLeft.add(createLabel("가로:"));
+        widthField.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         widthField.setColumns(4);
         inputsLeft.add(widthField);
         inputsLeft.add(createLabel("cm  세로:"));
+        depthField.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         depthField.setColumns(4);
         inputsLeft.add(depthField);
         inputsLeft.add(createLabel("cm  높이:"));
+        heightField.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         heightField.setColumns(4);
         inputsLeft.add(heightField);
         inputsLeft.add(createLabel("cm"));
 
-        searchBtn.setPreferredSize(new Dimension(150, 32));
-        searchBtn.setBackground(IKEA_BLUE);
-        searchBtn.setForeground(IKEA_YELLOW);
-        searchBtn.setFont(searchBtn.getFont().deriveFont(Font.BOLD, 13f));
-        searchBtn.setFocusPainted(false);
-        searchBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        searchBtn.setPreferredSize(new Dimension(160, 34));
         searchBtn.addActionListener(e -> performSearch());
 
         formRow.add(inputsLeft, BorderLayout.CENTER);
@@ -159,6 +195,7 @@ public class RecommendationDialog extends JDialog {
         wrapper.setOpaque(false);
         wrapper.setBorder(new EmptyBorder(10, 16, 10, 16));
 
+        statusHeaderLabel.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         statusHeaderLabel.setForeground(TEXT_MUTED);
         statusHeaderLabel.setBorder(new EmptyBorder(0, 0, 8, 0));
         wrapper.add(statusHeaderLabel, BorderLayout.NORTH);
@@ -184,11 +221,12 @@ public class RecommendationDialog extends JDialog {
                 new EmptyBorder(10, 16, 10, 16)
         ));
 
-        JLabel guide = new JLabel("💡 [도면에 배치]를 누르면 이케아 실측 규격으로 2D/3D 도면에 즉시 가구가 배치됩니다.");
-        guide.setFont(guide.getFont().deriveFont(Font.PLAIN, 12f));
+        JLabel guide = new JLabel("[안내] [도면에 배치]를 누르면 이케아 실측 규격으로 2D/3D 도면에 즉시 가구가 배치됩니다.");
+        guide.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         guide.setForeground(TEXT_MUTED);
 
-        JButton closeBtn = new JButton("닫기");
+        JButton closeBtn = createStyledButton("닫기", new Color(0x38, 0x42, 0x50), TEXT_LIGHT, 12, false);
+        closeBtn.setPreferredSize(new Dimension(80, 30));
         closeBtn.addActionListener(e -> dispose());
 
         bar.add(guide, BorderLayout.WEST);
@@ -233,7 +271,20 @@ public class RecommendationDialog extends JDialog {
         }.execute();
     }
 
+    private Opening getSelectedDoor() {
+        if (doors.isEmpty()) {
+            return new Opening(Opening.Type.DOOR, null, 0, 900, 0, 2100);
+        }
+        int idx = doorCombo.getSelectedIndex();
+        return (idx >= 0 && idx < doors.size()) ? doors.get(idx) : doors.get(0);
+    }
+
     private void displayResults(List<ShoppingProduct> products, Furniture.Type type, double targetW, double targetD) {
+        this.lastProducts = products;
+        this.lastType = type;
+        this.lastTargetW = targetW;
+        this.lastTargetD = targetD;
+
         resultsContainer.removeAll();
 
         if (products.isEmpty()) {
@@ -247,9 +298,10 @@ public class RecommendationDialog extends JDialog {
                 products.size(), targetW / 10.0, targetD / 10.0));
 
         NumberFormat nf = NumberFormat.getInstance(Locale.KOREA);
+        Opening refDoor = getSelectedDoor();
 
         for (ShoppingProduct p : products) {
-            JPanel card = createProductCard(p, type, nf);
+            JPanel card = createProductCard(p, type, nf, refDoor);
             resultsContainer.add(card);
             resultsContainer.add(Box.createVerticalStrut(8));
         }
@@ -258,15 +310,15 @@ public class RecommendationDialog extends JDialog {
         resultsContainer.repaint();
     }
 
-    private JPanel createProductCard(ShoppingProduct p, Furniture.Type type, NumberFormat nf) {
+    private JPanel createProductCard(ShoppingProduct p, Furniture.Type type, NumberFormat nf, Opening refDoor) {
         JPanel card = new JPanel(new BorderLayout(12, 0));
         card.setBackground(CARD_BG);
         card.setBorder(new CompoundBorder(
                 new LineBorder(BORDER_COLOR, 1, true),
                 new EmptyBorder(10, 12, 10, 12)
         ));
-        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 95));
-        card.setPreferredSize(new Dimension(820, 95));
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 108));
+        card.setPreferredSize(new Dimension(860, 108));
 
         card.addMouseListener(new MouseAdapter() {
             @Override public void mouseEntered(MouseEvent e) { card.setBackground(CARD_HOVER); }
@@ -320,32 +372,92 @@ public class RecommendationDialog extends JDialog {
         dimBadge.setBorder(new LineBorder(ACCENT_BLUE, 1, true));
         subInfoRow.add(dimBadge);
 
+        // 문 통과 여부 판정 배지 (3D 실측 기반)
+        Furniture tempFurn = new Furniture(type, 0, 0);
+        tempFurn.setWidth(p.getWidthMm() > 0 ? p.getWidthMm() : type.width);
+        tempFurn.setDepth(p.getDepthMm() > 0 ? p.getDepthMm() : type.depth);
+        tempFurn.setHeight(p.getHeightMm() > 0 ? p.getHeightMm() : type.height);
+        CheckResult passRes = passageChecker.check(tempFurn, refDoor);
+
+        Color passBg, passFg, passBorder;
+        if (passRes.status() == Status.PASS) {
+            passBg = new Color(0x1a, 0x40, 0x24);
+            passFg = new Color(0x7e, 0xe7, 0x87);
+            passBorder = new Color(0x23, 0x86, 0x36);
+        } else {
+            passBg = new Color(0x4c, 0x1a, 0x1a);
+            passFg = new Color(0xff, 0x7b, 0x72);
+            passBorder = new Color(0xf8, 0x51, 0x49);
+        }
+
+        JLabel passBadge = new JLabel(" " + passRes.status().label + " ");
+        passBadge.setOpaque(true);
+        passBadge.setBackground(passBg);
+        passBadge.setForeground(passFg);
+        passBadge.setFont(new Font("Malgun Gothic", Font.BOLD, 11));
+        passBadge.setBorder(new LineBorder(passBorder, 1, true));
+        passBadge.setToolTipText(passRes.summary() + " — " + passRes.recommendation());
+
+        JPanel passRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 2));
+        passRow.setOpaque(false);
+        passRow.add(passBadge);
+
         infoPanel.add(titleLbl);
-        infoPanel.add(Box.createVerticalStrut(4));
+        infoPanel.add(Box.createVerticalStrut(3));
         infoPanel.add(subInfoRow);
+        infoPanel.add(passRow);
 
         card.add(infoPanel, BorderLayout.CENTER);
 
-        // 3. 우측 액션 버튼들 (구매 링크 열기, 도면에 배치)
+        // 3. 우측 액션 버튼들 (도면에 배치, 구매 링크 열기)
         JPanel actionPanel = new JPanel(new GridLayout(2, 1, 0, 6));
         actionPanel.setOpaque(false);
-        actionPanel.setPreferredSize(new Dimension(135, 0));
+        actionPanel.setPreferredSize(new Dimension(140, 0));
 
-        JButton browseBtn = new JButton("🌐 이케아 몰 열기");
-        browseBtn.setFont(browseBtn.getFont().deriveFont(Font.PLAIN, 11f));
-        browseBtn.addActionListener(e -> openBrowser(p.getLink()));
-
-        JButton placeBtn = new JButton("➕ 도면에 배치");
-        placeBtn.setFont(placeBtn.getFont().deriveFont(Font.BOLD, 11f));
-        placeBtn.setBackground(new Color(0x23, 0x86, 0x36));
-        placeBtn.setForeground(Color.WHITE);
+        JButton placeBtn = createStyledButton("도면에 배치", new Color(0x23, 0x86, 0x36), Color.WHITE, 12, true);
         placeBtn.addActionListener(e -> placeOnPlan(p, type));
+
+        JButton browseBtn = createStyledButton("이케아몰 열기", new Color(0x30, 0x48, 0x60), new Color(0x79, 0xc0, 0xff), 11, false);
+        browseBtn.addActionListener(e -> openBrowser(p.getLink()));
 
         actionPanel.add(placeBtn);
         actionPanel.add(browseBtn);
         card.add(actionPanel, BorderLayout.EAST);
 
         return card;
+    }
+
+    /**
+     * LookAndFeel에 영향받지 않고 지정한 배경색과 글자색으로 선명하게 렌더링되는 둥근 모던 버튼 생성
+     */
+    private static JButton createStyledButton(String text, Color bg, Color fg, int fontSize, boolean bold) {
+        JButton btn = new JButton(text) {
+            @Override
+            protected void paintComponent(Graphics g) {
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                if (!isEnabled()) {
+                    g2.setColor(new Color(60, 65, 75));
+                } else if (getModel().isPressed()) {
+                    g2.setColor(bg.darker());
+                } else if (getModel().isRollover()) {
+                    g2.setColor(bg.brighter());
+                } else {
+                    g2.setColor(bg);
+                }
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
+                g2.dispose();
+                super.paintComponent(g);
+            }
+        };
+        btn.setFont(new Font("Malgun Gothic", bold ? Font.BOLD : Font.PLAIN, fontSize));
+        btn.setForeground(fg);
+        btn.setContentAreaFilled(false);
+        btn.setBorderPainted(false);
+        btn.setFocusPainted(false);
+        btn.setOpaque(false);
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        return btn;
     }
 
     private void placeOnPlan(ShoppingProduct p, Furniture.Type type) {
@@ -360,8 +472,10 @@ public class RecommendationDialog extends JDialog {
         f.setHeight(h);
 
         onPlaceFurniture.accept(f);
+        String dimText = "가로 " + (int)(w/10) + "cm × 세로 " + (int)(d/10) + "cm"
+                + (p.getHeightMm() > 0 ? " × 높이 " + (int)(h/10) + "cm" : " (3D 높이는 표준 " + (int)(h/10) + "cm 적용)");
         JOptionPane.showMessageDialog(this,
-                "선택한 가구가 도면 중앙에 배치되었습니다!\n• 가구명: " + p.getCleanTitle() + "\n• 규격: 가로 " + (int)(w/10) + "cm × 세로 " + (int)(d/10) + "cm × 높이 " + (int)(h/10) + "cm\n2D 도면 및 3D 입체 탭에서 확인해 보세요.",
+                "선택한 가구가 도면 중앙에 배치되었습니다!\n• 가구명: " + p.getCleanTitle() + "\n• 규격: " + dimText + "\n2D 도면 및 3D 입체 탭에서 확인해 보세요.",
                 "도면 배치 완료", JOptionPane.INFORMATION_MESSAGE);
     }
 
@@ -407,7 +521,7 @@ public class RecommendationDialog extends JDialog {
     private JLabel createLabel(String text) {
         JLabel l = new JLabel(text);
         l.setForeground(TEXT_LIGHT);
-        l.setFont(l.getFont().deriveFont(Font.PLAIN, 12f));
+        l.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         return l;
     }
 

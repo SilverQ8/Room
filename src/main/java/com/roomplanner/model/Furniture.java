@@ -18,7 +18,8 @@ public class Furniture {
         CHAIR("의자 (Chair)", 500, 500, 850, 0xD9534F),
         WARDROBE("옷장 (Wardrobe)", 1000, 600, 1900, 0xA0522D),
         SOFA("소파 (Sofa)", 1800, 850, 800, 0x5C6BC0),
-        TV_STAND("TV 및 거실장", 1500, 450, 1100, 0x37474F);
+        TV_STAND("TV 및 거실장", 1500, 450, 1100, 0x37474F),
+        CUSTOM("커스텀 가구", 1000, 600, 1000, 0x7A8B99);
 
         public final String label;
         public final double width, depth, height;
@@ -42,6 +43,8 @@ public class Furniture {
     private double rotation;
     private double width, depth, height;
     private int rgb;
+    private CustomShape customShape;
+    private List<BoxPart> parts;
 
     public Furniture(Type type, double x, double y) {
         this.type = type;
@@ -71,6 +74,36 @@ public class Furniture {
     public void setHeight(double v) { this.height = v; }
     public int getRgb() { return rgb; }
     public void setRgb(int rgb) { this.rgb = rgb & 0xFFFFFF; }
+    public CustomShape getCustomShape() { return customShape; }
+    public void setCustomShape(CustomShape customShape) { this.customShape = customShape; }
+
+    /** 부품 조립으로 만든 가구의 부품 목록 (복사본). 조립한 적이 없으면 null. */
+    public List<BoxPart> getParts() {
+        if (parts == null) return null;
+        List<BoxPart> out = new ArrayList<>();
+        for (BoxPart p : parts) out.add(p.copy());
+        return out;
+    }
+    public void setParts(List<BoxPart> list) {
+        if (list == null) { parts = null; return; }
+        parts = new ArrayList<>();
+        for (BoxPart p : list) parts.add(p.copy());
+    }
+
+    /** 가로/깊이/높이를 바꿨을 때 부품도 같은 비율로 늘리거나 줄여서 모양이 어긋나지 않게 한다. */
+    public void resize(double newW, double newD, double newH) {
+        if (parts != null && !parts.isEmpty() && width > 0 && depth > 0 && height > 0) {
+            double sx = newW / width, sy = newD / depth, sz = newH / height;
+            for (BoxPart p : parts) {
+                p.x *= sx; p.w *= sx;
+                p.y *= sy; p.d *= sy;
+                p.z *= sz; p.h *= sz;
+            }
+        }
+        this.width = newW;
+        this.depth = newD;
+        this.height = newH;
+    }
 
     public void rotate90() { setRotation(rotation + 90); }
 
