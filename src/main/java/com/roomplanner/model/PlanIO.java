@@ -50,7 +50,13 @@ public final class PlanIO {
             sb.append("FURNITURE\t").append(item.getType().name()).append('\t').append(name)
               .append('\t').append(item.getX()).append('\t').append(item.getY()).append('\t').append(item.getRotation())
               .append('\t').append(item.getWidth()).append('\t').append(item.getDepth()).append('\t').append(item.getHeight())
-              .append('\t').append(item.getRgb()).append('\n');
+              .append('\t').append(item.getRgb());
+            if (item.getCustomShape() != null) {
+                sb.append('\t').append(item.getCustomShape().encode());
+                List<BoxPart> parts = item.getParts();
+                if (parts != null) sb.append('\t').append(encodeParts(parts));
+            }
+            sb.append('\n');
         }
         return sb.toString();
     }
@@ -92,6 +98,12 @@ public final class PlanIO {
                         item.setDepth(d(f[7]));
                         item.setHeight(d(f[8]));
                         item.setRgb(Integer.parseInt(f[9]));
+                        if (f.length > 10 && !f[10].isBlank()) {
+                            item.setCustomShape(CustomShape.decode(f[10]));
+                        }
+                        if (f.length > 11 && !f[11].isBlank()) {
+                            item.setParts(decodeParts(f[11]));
+                        }
                         plan.addFurniture(item);
                     }
                     default -> { /* 헤더나 알 수 없는 줄은 무시 */ }
@@ -112,6 +124,27 @@ public final class PlanIO {
     }
 
     private static double d(String s) { return Double.parseDouble(s); }
+
+    /** 부품 목록 한 줄 표현: 이름,x,y,z,w,d,h,rgb 를 '|'로 이은 것들을 ';'로 연결 (이름의 구분 문자는 공백으로). */
+    private static String encodeParts(List<BoxPart> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (BoxPart p : parts) {
+            if (sb.length() > 0) sb.append(';');
+            String n = p.name.replaceAll("[|;\\t\\r\\n]", " ");
+            sb.append(n).append('|').append(p.x).append('|').append(p.y).append('|').append(p.z)
+              .append('|').append(p.w).append('|').append(p.d).append('|').append(p.h).append('|').append(p.rgb);
+        }
+        return sb.toString();
+    }
+
+    private static List<BoxPart> decodeParts(String s) {
+        List<BoxPart> out = new ArrayList<>();
+        for (String item : s.split(";")) {
+            String[] f = item.split("\\|", -1);
+            out.add(new BoxPart(f[0], d(f[1]), d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]), Integer.parseInt(f[7])));
+        }
+        return out;
+    }
 
     private static int indexOfWall(List<Wall> walls, Wall w) {
         for (int i = 0; i < walls.size(); i++) {

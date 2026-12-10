@@ -33,6 +33,7 @@ JavaFX SDK는 옆 폴더 `..\Room-main\javafx-sdk-21.0.3\lib` 를 사용합니�
 | 휠 / 휠 버튼 드래그 / Home | 확대·축소 / 이동 / 전체 보기 |
 | Ctrl+Z | 실행 취소 |
 | **🔍 이케아 가구 쇼핑 추천** 버튼 | 이케아 실시간 검색 및 근사치 가구 추천 (API 키 불필요, 원클릭 도면 배치) |
+| **가구 직접 만들기** 버튼 (또는 카탈로그 아래 "부품으로 가구 만들기") | 상판·다리 같은 **부품(상자)을 조립**해서 가구 제작. 예시(의자·책상·책장·소파)로 시작해 숫자로 고치거나 앞모습·윗모습에서 끌어 옮김. 곡선 모양은 창 위쪽 "전개도로 그리기 (고급)" |
 | **3D 입체** 탭 | 왼쪽 드래그 = 회전, 오른쪽 드래그 = 이동, 휠 = 확대·축소 |
 
 저장 파일 확장자는 `.rplan` (탭으로 구분된 텍스트라 메모장으로 열어 볼 수 있습니다).
@@ -54,6 +55,8 @@ JavaFX SDK는 옆 폴더 `..\Room-main\javafx-sdk-21.0.3\lib` 를 사용합니�
 | 8-3 | 3D 가구 모델 | `ui/FurnitureModels` (기존 `FurnitureItem`의 Box 조합을 mm로 옮김), `ui/Viewer3D.build` |
 | 8-4 | 충돌 검사 | `model/Geometry`(분리축 정리 SAT), `model/Plan.collides` / `wallSolids` |
 | 9 | 이케아 실시간 가구 추천 | `ui/RecommendationDialog`, `service/IkeaShoppingService`, `ProductDimensionParser` |
+| 10-1 | 전개도로 그려서 가구 만들기 (고급) | `ui/CustomFurnitureDialog`, `model/CustomShape.fromNetFaces` |
+| 10-2 | 부품 조립으로 가구 만들기 (기본) | `ui/PartsFurnitureDialog`(부품 목록·앞/윗모습 끌기·3D 미리보기), `model/BoxPart`(부품·예시), `model/CustomShape.fromParts`(부품 → 복셀) |
 
 ## 핵심 개념 요약
 

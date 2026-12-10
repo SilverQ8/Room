@@ -213,7 +213,7 @@ public class PassageSimulationDialog extends JDialog {
         summaryTableBtn.addActionListener(e -> {
             stopPlayback();
             DoorPassageCheckDialog tableDlg = new DoorPassageCheckDialog(
-                    ownerFrame, furnitures, doors, getSelectedFurniture(), getSelectedDoor());
+                    ownerFrame, plan, furnitures, doors, getSelectedFurniture(), getSelectedDoor());
             tableDlg.setVisible(true);
         });
 

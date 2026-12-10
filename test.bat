@@ -19,3 +19,8 @@ if %ERRORLEVEL% neq 0 exit /b 1
 echo.
 echo === UI smoke test (a window appears briefly, screenshots go to smoke-out) ===
 java -Dfile.encoding=UTF-8 --module-path "%JAVAFX_LIB%" --add-modules javafx.controls,javafx.swing -cp bin;bin-test com.roomplanner.SmokeTest smoke-out
+if %ERRORLEVEL% neq 0 exit /b 1
+
+echo.
+echo === Parts furniture dialog test (a window appears briefly) ===
+java -Dfile.encoding=UTF-8 --module-path "%JAVAFX_LIB%" --add-modules javafx.controls,javafx.swing -cp bin;bin-test com.roomplanner.PartsDialogSmoke smoke-out

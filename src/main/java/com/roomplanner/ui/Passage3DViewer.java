@@ -397,6 +397,14 @@ public class Passage3DViewer extends JFXPanel {
         // 바닥 Y = +h/2, 윗면 Y = -h/2 (중심 Y = 0)
         double bottomY = h / 2.0;
 
+        if (f.getCustomShape() != null && !f.getCustomShape().isEmpty()) {
+            Group voxelGroup = new Group();
+            FurnitureModels.custom(voxelGroup, f.getCustomShape(), w, d, h, main);
+            voxelGroup.setTranslateY(bottomY);
+            g.getChildren().add(voxelGroup);
+            return g;
+        }
+
         switch (f.getType()) {
             case BED -> {
                 PhongMaterial wood = material(Color.web("#5C4033"), 0.2);
@@ -464,6 +472,7 @@ public class Passage3DViewer extends JFXPanel {
                     addBox(g, w * 0.76, tvH, Math.min(45, d * 0.2), 0, -h / 2.0 + tvH / 2.0, 0, dark);
                 }
             }
+            case CUSTOM -> addBox(g, w, h, d, 0, 0, 0, main);
         }
         return g;
     }

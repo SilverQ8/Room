@@ -2,9 +2,11 @@ package com.roomplanner.ui;
 
 import com.roomplanner.model.Furniture;
 import com.roomplanner.model.Opening;
+import com.roomplanner.model.Plan;
 import com.roomplanner.service.DoorPassageChecker;
 import com.roomplanner.service.DoorPassageChecker.CheckResult;
 import com.roomplanner.service.DoorPassageChecker.PoseResult;
+import com.roomplanner.service.DoorPassageChecker.RouteResult;
 import com.roomplanner.service.DoorPassageChecker.Status;
 
 import javax.swing.*;
@@ -35,6 +37,7 @@ public class DoorPassageCheckDialog extends JDialog {
 
     private final List<Furniture> furnitures;
     private final List<Opening> doors;
+    private final Plan plan;
     private final DoorPassageChecker checker = new DoorPassageChecker();
 
     private final JComboBox<String> doorCombo = new JComboBox<>();
@@ -48,9 +51,10 @@ public class DoorPassageCheckDialog extends JDialog {
 
     private List<CheckResult> currentResults = new ArrayList<>();
 
-    public DoorPassageCheckDialog(JFrame parent, List<Furniture> furnitures, List<Opening> doors,
+    public DoorPassageCheckDialog(JFrame parent, Plan plan, List<Furniture> furnitures, List<Opening> doors,
                                   Furniture preselectedFurniture, Opening preselectedDoor) {
         super(parent, "가구 문 통과 가능 여부 판정", true);
+        this.plan = plan;
         this.furnitures = furnitures;
         this.doors = doors;
 
@@ -98,7 +102,7 @@ public class DoorPassageCheckDialog extends JDialog {
         titleLbl.setFont(new Font("Malgun Gothic", Font.BOLD, 16));
         titleLbl.setForeground(ACCENT_BLUE);
 
-        JLabel subLbl = new JLabel("가구의 3차원 크기(가로·세로·높이)와 문 규격을 대조해 통과 여부를 즉시 판정합니다.");
+        JLabel subLbl = new JLabel("가구의 3차원 크기와 문 규격을 대조합니다. 기본은 바깥에서 가구가 놓인 방까지 지나는 모든 문을 검사합니다.");
         subLbl.setFont(new Font("Malgun Gothic", Font.PLAIN, 12));
         subLbl.setForeground(TEXT_MUTED);
 
@@ -113,13 +117,12 @@ public class DoorPassageCheckDialog extends JDialog {
         doorLbl.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
         doorLbl.setForeground(TEXT_LIGHT);
 
-        int defaultIdx = 0;
+        doorCombo.addItem("경로 전체 (바깥 → 방, 지나는 문 모두)");
         for (int i = 0; i < doors.size(); i++) {
             Opening d = doors.get(i);
-            doorCombo.addItem(String.format("문 #%d (폭 %.0f cm × 높이 %.0f cm)", i + 1, d.width() / 10.0, d.height() / 10.0));
-            if (d == preselectedDoor) defaultIdx = i;
+            doorCombo.addItem(String.format("문 #%d만 (폭 %.0f cm × 높이 %.0f cm)", i + 1, d.width() / 10.0, d.height() / 10.0));
         }
-        doorCombo.setSelectedIndex(defaultIdx);
+        doorCombo.setSelectedIndex(0);   // 기본은 경로 전체
         doorCombo.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
         doorCombo.setBackground(Color.WHITE);
         doorCombo.setForeground(new Color(0x1f, 0x23, 0x28));
@@ -269,14 +272,13 @@ public class DoorPassageCheckDialog extends JDialog {
     }
 
     private void evaluateAll() {
-        int doorIdx = doorCombo.getSelectedIndex();
-        if (doorIdx < 0 || doorIdx >= doors.size()) return;
-        Opening door = doors.get(doorIdx);
+        int comboIdx = doorCombo.getSelectedIndex();
+        if (comboIdx < 0 || comboIdx > doors.size()) return;
 
         int prevSelected = resultTable.getSelectedRow();
         currentResults = new ArrayList<>();
         for (Furniture f : furnitures) {
-            currentResults.add(checker.check(f, door));
+            currentResults.add(comboIdx == 0 ? routeResult(f) : checker.check(f, doors.get(comboIdx - 1)));
         }
         tableModel.fireTableDataChanged();
 
@@ -285,6 +287,24 @@ public class DoorPassageCheckDialog extends JDialog {
             resultTable.setRowSelectionInterval(row, row);
             updateDetailPanel(currentResults.get(row));
         }
+    }
+
+    /** 경로 전체 검사 결과를 표/상세 카드가 쓰는 CheckResult 모양으로 바꾼다. 문 하나가 한 줄이다. */
+    private CheckResult routeResult(Furniture f) {
+        RouteResult r = checker.checkRoute(plan, f);
+        List<PoseResult> rows = new ArrayList<>();
+        Opening focus = null;
+        for (int i = 0; i < r.doors().size(); i++) {
+            Opening o = r.doors().get(i);
+            CheckResult c = r.perDoor().get(i);
+            if (focus == null && c.status() == Status.FAIL) focus = o;
+            int number = doors.indexOf(o) + 1;
+            rows.add(new PoseResult(
+                    String.format("%d번째 문 (문 #%d, 폭 %.0f × 높이 %.0f cm)", i + 1, number, o.width() / 10.0, o.height() / 10.0),
+                    c.status() == Status.PASS, o.width(), o.height(), 0, 0, c.summary()));
+        }
+        if (focus == null && !r.doors().isEmpty()) focus = r.doors().get(r.doors().size() - 1);
+        return new CheckResult(f, focus, r.status(), r.summary(), r.recommendation(), rows);
     }
 
     private void updateDetailPanel(CheckResult res) {

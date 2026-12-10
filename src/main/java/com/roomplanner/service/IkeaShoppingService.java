@@ -60,6 +60,7 @@ public class IkeaShoppingService {
             case WARDROBE -> "옷장";
             case SOFA -> "소파";
             case TV_STAND -> "TV대 거실장";
+            case CUSTOM -> "가구";
         };
 
         if (customKeyword != null && !customKeyword.trim().isEmpty()) {

@@ -2,6 +2,10 @@ package com.roomplanner.service;
 
 import com.roomplanner.model.Furniture;
 import com.roomplanner.model.Opening;
+import com.roomplanner.model.Plan;
+import com.roomplanner.model.Point2D;
+import com.roomplanner.model.Room;
+import com.roomplanner.model.Wall;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -171,6 +175,122 @@ public class DoorPassageChecker {
         }
 
         return new CheckResult(furniture, door, status, summary, recommendation, poses);
+    }
+
+    // ------------------------------------------------------------------
+    // 반입 경로 전체 검사: 바깥 → (현관문) → ... → 가구가 놓인 방
+    // ------------------------------------------------------------------
+
+    /** 경로 검사 결과: 지나야 하는 문들(바깥쪽부터)과 문마다의 판정. 경로가 없으면 doors가 비어 있다. */
+    public record RouteResult(Furniture furniture, List<Opening> doors, List<CheckResult> perDoor,
+                              Status status, String summary, String recommendation) {}
+
+    /**
+     * 바깥에서 가구가 놓인 방까지 지나야 하는 문을 전부 찾아 하나씩 검사한다.
+     * 길이 여러 개면 가구가 모든 문을 통과하는 길을 우선 고르고, 없으면 문 수가 가장 적은 길을 고른다.
+     * 문은 양쪽 옆(벽 법선 방향)에 어느 방이 있는지로 이어 붙이고, 어느 방도 아닌 쪽은 "바깥"으로 본다.
+     */
+    public RouteResult checkRoute(Plan plan, Furniture f) {
+        List<Room> rooms = plan.getRooms();
+        int outside = rooms.size();
+        int target = -1;
+        for (int i = 0; i < rooms.size(); i++) {
+            if (rooms.get(i).contains(new Point2D(f.getX(), f.getY()))) { target = i; break; }
+        }
+        // 문마다 {한쪽 방, 다른 쪽 방}
+        List<Opening> doors = new ArrayList<>();
+        List<int[]> ends = new ArrayList<>();
+        for (Opening o : plan.getOpenings()) {
+            if (o.type() != Opening.Type.DOOR) continue;
+            int[] sides = sidesOf(o, rooms, outside);
+            if (sides[0] == sides[1]) continue;       // 같은 쪽끼리면 이동 경로가 아니다
+            doors.add(o);
+            ends.add(sides);
+        }
+        if (target < 0) {   // 방 밖에 있는 가구: 바깥과 맞닿은 문(현관) 중 가장 유리한 하나만 본다
+            List<Opening> entrances = new ArrayList<>();
+            for (int i = 0; i < doors.size(); i++) if (ends.get(i)[0] == outside || ends.get(i)[1] == outside) entrances.add(doors.get(i));
+            return buildRoute(f, bestOf(f, entrances),
+                    "가구가 방 안에 있지 않아 현관문만 검사했습니다.");
+        }
+
+        List<List<Opening>> routes = new ArrayList<>();
+        dfs(outside, target, new boolean[rooms.size() + 1], new ArrayList<>(), doors, ends, routes);
+        if (routes.isEmpty()) {
+            return new RouteResult(f, List.of(), List.of(), Status.FAIL,
+                    "반입 경로를 찾을 수 없음 (바깥에서 이 방까지 이어지는 문이 없음)",
+                    "이 방으로 이어지는 문과 현관문(바깥과 맞닿은 문)이 배치되어 있는지 확인하세요.");
+        }
+        List<Opening> best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (List<Opening> route : routes) {
+            int fails = 0;
+            for (Opening o : route) if (check(f, o).status() == Status.FAIL) fails++;
+            double score = fails * 1000 + route.size();
+            if (score < bestScore) { bestScore = score; best = route; }
+        }
+        return buildRoute(f, best, null);
+    }
+
+    private List<Opening> bestOf(Furniture f, List<Opening> candidates) {
+        for (Opening o : candidates) if (check(f, o).status() == Status.PASS) return List.of(o);
+        return candidates.isEmpty() ? List.of() : List.of(candidates.get(0));
+    }
+
+    private RouteResult buildRoute(Furniture f, List<Opening> route, String note) {
+        if (route.isEmpty()) {
+            return new RouteResult(f, List.of(), List.of(), Status.FAIL,
+                    "반입 경로를 찾을 수 없음 (바깥과 이어진 문이 없음)",
+                    "벽에 현관문을 먼저 배치하세요.");
+        }
+        List<CheckResult> per = new ArrayList<>();
+        int firstFail = -1;
+        for (int i = 0; i < route.size(); i++) {
+            CheckResult r = check(f, route.get(i));
+            per.add(r);
+            if (r.status() == Status.FAIL && firstFail < 0) firstFail = i;
+        }
+        String tail = note == null ? "" : " " + note;
+        if (firstFail < 0) {
+            return new RouteResult(f, route, per, Status.PASS,
+                    String.format("통과 가능 (경로의 문 %d개 모두 통과)", route.size()),
+                    "바깥에서 들여놓을 때 지나는 모든 문을 통과할 수 있습니다." + tail);
+        }
+        return new RouteResult(f, route, per, Status.FAIL,
+                String.format("통과 불가 (경로 %d번째 문에서 막힘)", firstFail + 1),
+                per.get(firstFail).summary() + " — " + per.get(firstFail).recommendation() + tail);
+    }
+
+    private void dfs(int at, int target, boolean[] seen, List<Opening> path,
+                     List<Opening> doors, List<int[]> ends, List<List<Opening>> out) {
+        if (at == target) { out.add(new ArrayList<>(path)); return; }
+        seen[at] = true;
+        for (int i = 0; i < doors.size(); i++) {
+            int[] e = ends.get(i);
+            int next = e[0] == at ? e[1] : e[1] == at ? e[0] : -1;
+            if (next < 0 || seen[next]) continue;
+            path.add(doors.get(i));
+            dfs(next, target, seen, path, doors, ends, out);
+            path.remove(path.size() - 1);
+        }
+        seen[at] = false;
+    }
+
+    /** 문 양쪽 바로 옆 점이 속한 방 번호(없으면 outside). */
+    private int[] sidesOf(Opening o, List<Room> rooms, int outside) {
+        Wall w = o.wall();
+        Point2D c = w.pointAt(o.offset() + o.width() / 2.0);
+        double len = Math.max(1, w.length());
+        double ux = (w.end().x() - w.start().x()) / len, uy = (w.end().y() - w.start().y()) / len;
+        double off = w.thickness() / 2.0 + 100;
+        int a = roomAt(rooms, new Point2D(c.x() - uy * off, c.y() + ux * off), outside);
+        int b = roomAt(rooms, new Point2D(c.x() + uy * off, c.y() - ux * off), outside);
+        return new int[]{a, b};
+    }
+
+    private int roomAt(List<Room> rooms, Point2D p, int outside) {
+        for (int i = 0; i < rooms.size(); i++) if (rooms.get(i).contains(p)) return i;
+        return outside;
     }
 
     private String buildFailReason(double secW, double secH, double dw, double dh) {

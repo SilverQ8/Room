@@ -70,6 +70,8 @@ public class MainFrame extends JFrame {
         add(tabs, BorderLayout.CENTER);
         add(statusLabel, BorderLayout.SOUTH);
 
+        editor.setAssemblyHandler(this::editSelectedFurniture);
+        catalog.setOnCustomFurnitureAction(this::openNewFurnitureDialog);
         catalog.setOnRecommendAction(this::openRecommendationDialog);
 
         toolButtons.get(PlanEditor.Tool.SELECT).setSelected(true);
@@ -153,6 +155,20 @@ public class MainFrame extends JFrame {
         addButton(bar, "불러오기", this::load);
 
         bar.addSeparator();
+        JCheckBox fade = new JCheckBox("보는 쪽 벽 투명(3D)", true);
+        fade.setFocusable(false);
+        fade.setToolTipText("3D에서 카메라와 마주 보는 바깥벽을 반투명하게 해서 방 안이 보이게 합니다");
+        fade.addActionListener(e -> viewer.setFadeFacingWalls(fade.isSelected()));
+        bar.add(fade);
+        bar.addSeparator();
+        JButton customBtn = new JButton("가구 조립/만들기");
+        customBtn.setToolTipText("가구를 선택하고 누르면 그 가구를 조립 화면에서 고치고, 선택이 없으면 새로 만듭니다 (단축키 E)");
+        customBtn.setFocusable(false);
+        customBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        customBtn.setForeground(new Color(0x6f, 0x42, 0xc1));
+        customBtn.addActionListener(e -> openCustomFurnitureDialog());
+        bar.add(customBtn);
+
         JButton recBtn = new JButton("[IKEA] 가구 추천 검색");
         recBtn.setFocusable(false);
         recBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
@@ -198,9 +214,47 @@ public class MainFrame extends JFrame {
             return Math.hypot(dCenter.x() - fRef.getX(), dCenter.y() - fRef.getY());
         })).orElse(doors.get(0));
 
-        PassageSimulationDialog dlg = new PassageSimulationDialog(
-                this, plan, furnitures, doors, selectedFurniture, nearestDoor);
+        PassageSimulationDialog dlg = new PassageSimulationDialog(this, plan, furnitures, doors, selectedFurniture, nearestDoor);
         dlg.setVisible(true);
+    }
+
+    /** 기본은 부품 조립 창. 곡선 등 자유로운 모양은 그 창의 "전개도로 그리기(고급)"으로 넘어간다. */
+    private void openCustomFurnitureDialog() {
+        if (editor.getSelected() instanceof Furniture target) {   // 가구를 선택해 둔 상태면 그 가구에서 바로 시작
+            editSelectedFurniture(target);
+            return;
+        }
+        openNewFurnitureDialog();
+    }
+
+    /** 선택과 상관없이 항상 새 가구를 만든다 (카탈로그의 "부품으로 가구 만들기"). */
+    private void openNewFurnitureDialog() {
+        PartsFurnitureDialog dlg = new PartsFurnitureDialog(this, this::placeCustomFurniture, this::openNetFurnitureDialog);
+        dlg.setVisible(true);
+    }
+
+    /** 도면의 가구를 조립 화면으로 불러와 고친다. 전개도로 그린 가구는 부품 정보가 없어서 상자로 바뀌므로 먼저 확인한다. */
+    public void editSelectedFurniture(Furniture target) {
+        tabs.setSelectedIndex(0);
+        if (target.getCustomShape() != null && target.getParts() == null) {
+            int ok = JOptionPane.showConfirmDialog(this,
+                    "'" + target.getName() + "'은(는) 전개도로 그린 가구라 부품 정보가 없습니다.\n"
+                  + "조립 화면에서는 같은 크기의 상자 하나에서 다시 시작하며, 적용하면 기존 모양이 바뀝니다.\n계속할까요?",
+                    "조립으로 고치기", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (ok != JOptionPane.OK_OPTION) return;
+        }
+        new PartsFurnitureDialog(this, target, result -> editor.applyAssembly(target, result)).setVisible(true);
+        editor.requestFocusInWindow();
+    }
+
+    private void openNetFurnitureDialog() {
+        new CustomFurnitureDialog(this, this::placeCustomFurniture).setVisible(true);
+    }
+
+    private void placeCustomFurniture(Furniture f) {
+        tabs.setSelectedIndex(0);
+        editor.addCustomFurnitureAtCenter(f);
+        editor.requestFocusInWindow();
     }
 
     private void openRecommendationDialog() {

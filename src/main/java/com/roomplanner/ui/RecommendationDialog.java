@@ -49,7 +49,9 @@ public class RecommendationDialog extends JDialog {
     private final List<Opening> doors;
     private final DoorPassageChecker passageChecker = new DoorPassageChecker();
 
-    private final JComboBox<Furniture.Type> typeCombo = new JComboBox<>(Furniture.Type.values());
+    private final JComboBox<Furniture.Type> typeCombo = new JComboBox<>(
+            java.util.Arrays.stream(Furniture.Type.values()).filter(t -> t != Furniture.Type.CUSTOM).toArray(Furniture.Type[]::new)
+    );
     private final JComboBox<String> doorCombo = new JComboBox<>();
     private final JTextField keywordField = new JTextField(10);
     private final JTextField widthField = new JTextField(5);
@@ -314,7 +316,6 @@ public class RecommendationDialog extends JDialog {
         resultsContainer.revalidate();
         resultsContainer.repaint();
     }
-
     private Opening getSelectedDoor() {
         if (doors.isEmpty()) {
             return new Opening(Opening.Type.DOOR, null, 0, 900, 0, 2100);
