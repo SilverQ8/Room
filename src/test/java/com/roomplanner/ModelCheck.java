@@ -97,6 +97,80 @@ public class ModelCheck {
         back.removeWall(mid);
         check("벽 삭제 → 문도 삭제", back.getOpenings().size() == before - 1 && back.getWalls().size() == 6);
 
+        // ------------------------------------------------------------------
+        // SE(2) 문 통과 모션 플래너 검증 (가짜 회전 방지, 코너 회전 탐색, 물리 접촉 정지)
+        // ------------------------------------------------------------------
+        com.roomplanner.service.PassageMotionPlanner planner = new com.roomplanner.service.PassageMotionPlanner();
+        Plan simPlan = SamplePlan.create();
+        List<Opening> simDoors = simPlan.getOpenings().stream().filter(o -> o.type() == Opening.Type.DOOR).toList();
+        Opening frontDoor = simDoors.get(1); // 거실 외벽 현관문 (폭 900, 높이 2100)
+        Furniture simBed = simPlan.getFurniture().get(2); // 침대 1600x2000x700
+        Furniture simSofa = simPlan.getFurniture().get(1); // 소파 1800x850x800
+        Furniture simDesk = simPlan.getFurniture().get(4); // 책상 1200x600x750
+
+        // 1) 열린 공간에서 침대 AUTO: 옆으로 눕혀서(700x2000) 불필요한 회전(0도) 없이 일직선 통과해야 함
+        var openBedRes = planner.planPassage(simPlan, simBed, frontDoor,
+                com.roomplanner.service.PassageMotionPlanner.PostureMode.AUTO,
+                com.roomplanner.service.PassageMotionPlanner.CorridorPreset.PLAN_ONLY, false, false);
+        check("플래너(열린 문): 침대 자동 눕혀 통과 성공", openBedRes.passed()
+                && openBedRes.posture().mode() == com.roomplanner.service.PassageMotionPlanner.PostureMode.TILT_SIDE);
+        check("플래너(열린 문): 불필요한 회전 없음(0도 직진)", openBedRes.totalRotationSweepDeg() < 1.0);
+
+        // 2) 침대 기본 자세(1600x2000) 강제: 900 문에 걸려 실패하고, 어떤 프레임에서도 벽을 뚫고 들어가지 않아야 함!
+        var blockedBedRes = planner.planPassage(simPlan, simBed, frontDoor,
+                com.roomplanner.service.PassageMotionPlanner.PostureMode.UPRIGHT,
+                com.roomplanner.service.PassageMotionPlanner.CorridorPreset.PLAN_ONLY, false, false);
+        boolean neverOverlapsWall = true;
+        for (var fr : blockedBedRes.frames()) {
+            for (Wall wl : simPlan.getWalls()) {
+                for (List<Point2D> solid : simPlan.wallSolids(wl)) {
+                    if (Geometry.overlap(fr.corners(), solid)) neverOverlapsWall = false;
+                }
+            }
+        }
+        var lastBlockedFrame = blockedBedRes.frames().get(blockedBedRes.frames().size() - 1);
+        check("플래너(폭 초과): 침대 기본 자세 통과 불가 판정", !blockedBedRes.passed());
+        check("플래너(폭 초과): 벽 투과(클리핑) 0건 — 문틀 앞 물리 정지", neverOverlapsWall && lastBlockedFrame.blockedHere());
+        check("플래너(폭 초과): 실제 문틀 충돌 접촉점 검출", !lastBlockedFrame.contactPoints().isEmpty());
+
+        // 3) 좁은 복도(105cm) 코너 회전 진입: 책상(1200x600)은 직진 불가하지만 SE(2) 회전 경로로 무충돌 통과해야 함!
+        var cornerDeskRes = planner.planPassage(simPlan, simDesk, frontDoor,
+                com.roomplanner.service.PassageMotionPlanner.PostureMode.UPRIGHT,
+                com.roomplanner.service.PassageMotionPlanner.CorridorPreset.HALL_105, false, false);
+        boolean cornerCollisionFree = true;
+        for (var fr : cornerDeskRes.frames()) {
+            for (Wall wl : simPlan.getWalls()) {
+                for (List<Point2D> solid : simPlan.wallSolids(wl)) {
+                    if (Geometry.overlap(fr.corners(), solid)) cornerCollisionFree = false;
+                }
+            }
+            for (Wall cw2 : cornerDeskRes.extraCorridorWalls()) {
+                if (Geometry.overlap(fr.corners(), Geometry.thickLine(cw2.start(), cw2.end(), cw2.thickness()))) {
+                    cornerCollisionFree = false;
+                }
+            }
+        }
+        check("플래너(105cm 협소 복도): 책상 SE(2) 코너 회전 통과 성공", cornerDeskRes.passed() && cornerDeskRes.totalRotationSweepDeg() > 45.0);
+        check("플래너(105cm 협소 복도): 전 프레임 벽·복도 무충돌 증명", cornerCollisionFree);
+
+        // 4) 소파(1800x850x800) 120cm 복도: 기본 자세(1800x850)는 코너에서 끼여 실패하지만, AUTO(옆으로 세움 800x850, 높이 1800)는 통과!
+        var sofaUprightHall = planner.planPassage(simPlan, simSofa, frontDoor,
+                com.roomplanner.service.PassageMotionPlanner.PostureMode.UPRIGHT,
+                com.roomplanner.service.PassageMotionPlanner.CorridorPreset.HALL_120, false, false);
+        var sofaAutoHall = planner.planPassage(simPlan, simSofa, frontDoor,
+                com.roomplanner.service.PassageMotionPlanner.PostureMode.AUTO,
+                com.roomplanner.service.PassageMotionPlanner.CorridorPreset.HALL_120, false, false);
+        check("플래너(120cm 복도 소파): 수평 자세 코너 끼임 vs 세워 돌리기 통과", !sofaUprightHall.passed() && sofaAutoHall.passed());
+
+        // 5) 문 높이(2100)보다 높은 가구 자세(2300) 상단 문틀(상인방) 충돌 정지 검증
+        Furniture tallSofa = new Furniture(Furniture.Type.SOFA, 2500, 2000);
+        tallSofa.setWidth(2300); // 옆으로 세우면 높이 2300 > 문 높이 2100
+        var tallFail = planner.planPassage(simPlan, tallSofa, frontDoor,
+                com.roomplanner.service.PassageMotionPlanner.PostureMode.TILT_SIDE,
+                com.roomplanner.service.PassageMotionPlanner.CorridorPreset.PLAN_ONLY, false, false);
+        check("플래너(높이 초과): 상단 문틀 충돌 정지 감지", !tallFail.passed()
+                && tallFail.frames().get(tallFail.frames().size() - 1).heightBlocked());
+
         System.out.println(failures == 0 ? "\n모든 검사 통과" : "\n실패 " + failures + "건");
         System.exit(failures == 0 ? 0 : 1);
     }

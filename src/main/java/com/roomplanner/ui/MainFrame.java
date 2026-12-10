@@ -160,17 +160,17 @@ public class MainFrame extends JFrame {
         recBtn.addActionListener(e -> openRecommendationDialog());
         bar.add(recBtn);
 
-        JButton simBtn = new JButton("🚪 문 통과 여부 확인");
+        JButton simBtn = new JButton("[시뮬레이션] 문 통과 반입");
         simBtn.setFocusable(false);
         simBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
         simBtn.setForeground(new Color(0x1a, 0x6b, 0x2c));
-        simBtn.addActionListener(e -> openDoorPassageCheckDialog());
+        simBtn.addActionListener(e -> openPassageSimulationDialog());
         bar.add(simBtn);
 
         return bar;
     }
 
-    private void openDoorPassageCheckDialog() {
+    public void openPassageSimulationDialog() {
         Plan plan = editor.getPlan();
         List<Opening> doors = plan.getOpenings().stream()
                 .filter(o -> o.type() == Opening.Type.DOOR)
@@ -198,7 +198,8 @@ public class MainFrame extends JFrame {
             return Math.hypot(dCenter.x() - fRef.getX(), dCenter.y() - fRef.getY());
         })).orElse(doors.get(0));
 
-        DoorPassageCheckDialog dlg = new DoorPassageCheckDialog(this, furnitures, doors, selectedFurniture, nearestDoor);
+        PassageSimulationDialog dlg = new PassageSimulationDialog(
+                this, plan, furnitures, doors, selectedFurniture, nearestDoor);
         dlg.setVisible(true);
     }
 

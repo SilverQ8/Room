@@ -152,6 +152,48 @@ public class SmokeTest {
         ImageIO.write(img3d, "png", out.resolve("6-3d-sample-furniture.png").toFile());
         check("3D 캡처 크기 > 0", img3d.getWidth() > 0 && img3d.getHeight() > 0);
 
+        // 10) 가구 문 통과 SE(2) 시뮬레이션 다이얼로그 (2D + 3D) 스냅샷 검증
+        Plan simPlan = ed.getPlan();
+        java.util.List<com.roomplanner.model.Opening> doors = simPlan.getOpenings().stream()
+                .filter(o -> o.type() == com.roomplanner.model.Opening.Type.DOOR).toList();
+        com.roomplanner.model.Opening frontDoor = doors.get(1);
+        Furniture desk = simPlan.getFurniture().get(4);
+        Furniture bed = simPlan.getFurniture().get(2);
+
+        com.roomplanner.ui.PassageSimulationDialog[] simHolder = new com.roomplanner.ui.PassageSimulationDialog[1];
+        on(() -> {
+            com.roomplanner.ui.PassageSimulationDialog dlg = new com.roomplanner.ui.PassageSimulationDialog(
+                    frame, simPlan, simPlan.getFurniture(), doors, desk, frontDoor);
+            dlg.setModal(false);
+            dlg.setAutoPlayOnOpen(false);
+            dlg.setVisible(true);
+            dlg.setCorridorPreset(com.roomplanner.service.PassageMotionPlanner.CorridorPreset.HALL_105);
+            dlg.stopPlayback();
+            dlg.setProgressFraction(0.50);
+            simHolder[0] = dlg;
+        });
+        Thread.sleep(1600);
+        captureDialog2DAnd3D(simHolder[0], out.resolve("8-sim-corner-turn.png"));
+        check("시뮬레이션(코너 회전): 통과 성공", simHolder[0].getCurrentResult().passed());
+
+        // 침대 기본 자세 충돌 정지 캡처
+        on(() -> {
+            simHolder[0].dispose();
+            com.roomplanner.ui.PassageSimulationDialog dlg2 = new com.roomplanner.ui.PassageSimulationDialog(
+                    frame, simPlan, simPlan.getFurniture(), doors, bed, frontDoor);
+            dlg2.setModal(false);
+            dlg2.setAutoPlayOnOpen(false);
+            dlg2.setVisible(true);
+            dlg2.setPostureMode(com.roomplanner.service.PassageMotionPlanner.PostureMode.UPRIGHT);
+            dlg2.stopPlayback();
+            dlg2.setProgressFraction(1.0);
+            simHolder[0] = dlg2;
+        });
+        Thread.sleep(1400);
+        captureDialog2DAnd3D(simHolder[0], out.resolve("9-sim-blocked-stop.png"));
+        check("시뮬레이션(침대 폭 초과): 물리 정지 확인", !simHolder[0].getCurrentResult().passed());
+        on(() -> simHolder[0].dispose());
+
         System.out.println(failures == 0 ? "\n화면 검사 통과 (캡처: " + out.toAbsolutePath() + ")" : "\n실패 " + failures + "건");
         System.exit(failures == 0 ? 0 : 1);
     }
@@ -232,5 +274,22 @@ public class SmokeTest {
     private static void check(String name, boolean ok) {
         System.out.println((ok ? "[OK]   " : "[FAIL] ") + name);
         if (!ok) failures++;
+    }
+
+    /** 시뮬레이션 다이얼로그 전체(Swing 2D + JavaFX 3D 스냅샷 합성)를 캡처한다. */
+    private static void captureDialog2DAnd3D(com.roomplanner.ui.PassageSimulationDialog dlg, Path file) throws Exception {
+        BufferedImage fxSnap = dlg.getViewer3D().snapshot();
+        BufferedImage[] outImg = new BufferedImage[1];
+        on(() -> {
+            java.awt.Container c = dlg.getContentPane();
+            outImg[0] = new BufferedImage(c.getWidth(), c.getHeight(), BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = outImg[0].createGraphics();
+            c.paint(g);
+            // JFXPanel은 Swing paint()에서 빈 영역으로 나올 수 있으므로 JavaFX 3D 실제 스냅샷을 해당 위치에 덮어 합성
+            java.awt.Point pt = SwingUtilities.convertPoint(dlg.getViewer3D(), 0, 0, c);
+            g.drawImage(fxSnap, pt.x, pt.y, dlg.getViewer3D().getWidth(), dlg.getViewer3D().getHeight(), null);
+            g.dispose();
+        });
+        ImageIO.write(outImg[0], "png", file.toFile());
     }
 }

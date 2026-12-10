@@ -94,7 +94,7 @@ public class DoorPassageCheckDialog extends JDialog {
         titleBox.setLayout(new BoxLayout(titleBox, BoxLayout.Y_AXIS));
         titleBox.setOpaque(false);
 
-        JLabel titleLbl = new JLabel("🚪 가구 문 통과 가능 여부 판정");
+        JLabel titleLbl = new JLabel("가구 문 통과 가능 여부 전체 판정표");
         titleLbl.setFont(new Font("Malgun Gothic", Font.BOLD, 16));
         titleLbl.setForeground(ACCENT_BLUE);
 
