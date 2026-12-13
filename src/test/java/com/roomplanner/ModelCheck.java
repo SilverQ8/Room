@@ -242,6 +242,27 @@ public class ModelCheck {
                     && CustomShape.decode(ps.encode()).encode().equals(ps.encode()));
         }
 
+        // 평면도 이미지 자동 벽 인식 검증 (합성 직교 평면도: 얇은 치수선 무시 + 굵은 벽체 추출)
+        java.awt.image.BufferedImage mockFp = new java.awt.image.BufferedImage(400, 300, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D mg = mockFp.createGraphics();
+        mg.setColor(java.awt.Color.WHITE);
+        mg.fillRect(0, 0, 400, 300);
+        // 굵은 벽체 (두께 10px)
+        mg.setColor(java.awt.Color.BLACK);
+        mg.setStroke(new java.awt.BasicStroke(10f));
+        mg.drawRect(60, 50, 260, 180);
+        // 내부 칸막이 벽
+        mg.drawLine(190, 50, 190, 230);
+        // 얇은 치수선 (두께 1px -> 모폴로지 열기로 제거되어야 함)
+        mg.setStroke(new java.awt.BasicStroke(1f));
+        mg.drawLine(60, 25, 320, 25);
+        mg.dispose();
+
+        com.roomplanner.service.FloorplanImageImporter fpImporter = new com.roomplanner.service.FloorplanImageImporter();
+        var fpRes = fpImporter.detectWalls(mockFp, com.roomplanner.service.FloorplanImageImporter.Params.defaults());
+        Plan fpPlan = fpImporter.toPlan(fpRes, 20.0, 150.0, 2400.0);
+        check("평면도 인식: 얇은 치수선 제외하고 굵은 벽 5개 이상 추출", fpPlan.getWalls().size() >= 5 && fpPlan.getWalls().size() <= 7);
+
         System.out.println(failures == 0 ? "\n모든 검사 통과" : "\n실패 " + failures + "건");
         System.exit(failures == 0 ? 0 : 1);
     }

@@ -144,15 +144,27 @@ public class MainFrame extends JFrame {
         addButton(bar, "전체 보기", editor::zoomExtents);
         bar.addSeparator();
         addButton(bar, "새로 만들기", () -> {
+            editor.clearBackgroundTrace();
             editor.setPlan(new Plan());
             tabs.setSelectedIndex(0);
         });
         addButton(bar, "예제", () -> {
+            editor.clearBackgroundTrace();
             editor.setPlan(SamplePlan.create());
             tabs.setSelectedIndex(0);
         });
         addButton(bar, "저장", this::save);
-        addButton(bar, "불러오기", this::load);
+        addButton(bar, "불러오기", () -> {
+            editor.clearBackgroundTrace();
+            load();
+        });
+        JButton importFloorplanBtn = new JButton("평면도 이미지 인식");
+        importFloorplanBtn.setFocusable(false);
+        importFloorplanBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        importFloorplanBtn.setForeground(new Color(0x09, 0x69, 0xda));
+        importFloorplanBtn.setToolTipText("평면도 사진(JPG/PNG)을 불러와 자동으로 벽을 인식합니다");
+        importFloorplanBtn.addActionListener(e -> openFloorplanImportDialog());
+        bar.add(importFloorplanBtn);
 
         bar.addSeparator();
         JCheckBox fade = new JCheckBox("보는 쪽 벽 투명(3D)", true);
@@ -261,6 +273,21 @@ public class MainFrame extends JFrame {
         RecommendationDialog dlg = new RecommendationDialog(this, editor.getPlan(), shoppingService, f -> {
             tabs.setSelectedIndex(0);
             editor.addCustomFurnitureAtCenter(f);
+            editor.requestFocusInWindow();
+        });
+        dlg.setVisible(true);
+    }
+
+    private void openFloorplanImportDialog() {
+        FloorplanImportDialog dlg = new FloorplanImportDialog(this, (plan, bgImg, bgW, bgH, attachBg) -> {
+            tabs.setSelectedIndex(0);
+            editor.setPlan(plan);
+            if (attachBg) {
+                editor.setBackgroundTrace(bgImg, bgW, bgH);
+            } else {
+                editor.clearBackgroundTrace();
+            }
+            editor.zoomExtents();
             editor.requestFocusInWindow();
         });
         dlg.setVisible(true);

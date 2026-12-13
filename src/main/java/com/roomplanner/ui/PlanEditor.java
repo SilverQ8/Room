@@ -39,7 +39,7 @@ public class PlanEditor extends JPanel {
     private static final int[] PALETTE = {0xF4C7C3, 0xC6E0B4, 0xBDD7EE, 0xFFE699, 0xD9C3E8, 0xF8CBAD};
     private static final Color WALL_COLOR = new Color(45, 45, 50);
     private static final Color SELECT_COLOR = new Color(230, 60, 60);
-    private static final double SNAP_RADIUS_PX = 10;
+    private static final double SNAP_RADIUS_PX = 15;
     private static final int UNDO_LIMIT = 100;
 
     // ---- 데이터 ----
@@ -83,6 +83,11 @@ public class PlanEditor extends JPanel {
 
     private int lastMouseX, lastMouseY;
     private boolean panning;
+
+    // ---- 배경 평면도 이미지 트레이싱 (선택적) ----
+    private java.awt.image.BufferedImage bgTraceImage;
+    private double bgTraceWidthMm, bgTraceHeightMm;
+    private float bgTraceAlpha = 0.35f;
 
     private Consumer<String> statusListener = s -> {};
     private Consumer<Tool> toolListener = t -> {};
@@ -520,7 +525,9 @@ public class PlanEditor extends JPanel {
     private Point2D findEndpointNear(Point2D p) {
         double best = SNAP_RADIUS_PX / scale;
         Point2D found = null;
+        // 1순위: 벽 끝점 및 현재 체인 점
         for (Wall w : plan.getWalls()) {
+            if (w == draggingWall) continue;
             for (Point2D q : new Point2D[]{w.start(), w.end()}) {
                 double d = q.distanceTo(p);
                 if (d < best) { best = d; found = q; }
@@ -530,7 +537,24 @@ public class PlanEditor extends JPanel {
             double d = q.distanceTo(p);
             if (d < best) { best = d; found = q; }
         }
-        return found;
+        if (found != null) return found;
+
+        // 2순위: 기존 벽 선분 위(T자 접합) 스냅
+        double bestSeg = SNAP_RADIUS_PX / scale;
+        Point2D segFound = null;
+        for (Wall w : plan.getWalls()) {
+            if (w == draggingWall) continue;
+            double along = w.alongOf(p);
+            if (along > 1 && along < w.length() - 1) {
+                Point2D proj = w.pointAt(along);
+                double d = proj.distanceTo(p);
+                if (d < bestSeg) {
+                    bestSeg = d;
+                    segFound = proj;
+                }
+            }
+        }
+        return segFound;
     }
 
     // =====================================================================
@@ -688,9 +712,84 @@ public class PlanEditor extends JPanel {
         ghostFurniture.setRotation(rotation);
     }
 
-    /** 가구는 100mm 단위로 붙는다 (그리드 스냅이 켜져 있을 때). */
+    /** 가구 배치·이동 시 벽 면과 다른 가구 면에 딱 붙는 객체 스냅 + 그리드 스냅을 적용한다. */
+    private Point2D snapFurniturePosition(Furniture f, double targetX, double targetY) {
+        double nx = gridSnap ? snap(targetX, 100) : targetX;
+        double ny = gridSnap ? snap(targetY, 100) : targetY;
+        if (!objectSnap) return new Point2D(nx, ny);
+
+        // 회전된 가구의 반폭(halfW, halfD) 계산
+        double rad = Math.toRadians(f.getRotation());
+        double cos = Math.abs(Math.cos(rad)), sin = Math.abs(Math.sin(rad));
+        double hw = (f.getWidth() * cos + f.getDepth() * sin) * 0.5;
+        double hd = (f.getWidth() * sin + f.getDepth() * cos) * 0.5;
+
+        double snapTol = Math.min(140.0, SNAP_RADIUS_PX / scale);
+        double bestDx = snapTol;
+        double bestDy = snapTol;
+        double snappedX = nx;
+        double snappedY = ny;
+
+        // 1) 수직/수평 벽 내측·외측 면에 가구 외곽 딱 붙이기
+        for (Wall w : plan.getWalls()) {
+            double x1 = w.start().x(), y1 = w.start().y();
+            double x2 = w.end().x(), y2 = w.end().y();
+            double halfT = w.thickness() * 0.5;
+
+            if (Math.abs(x1 - x2) < 1.0) { // 수직 벽
+                double minY = Math.min(y1, y2) - hd, maxY = Math.max(y1, y2) + hd;
+                if (targetY >= minY && targetY <= maxY) {
+                    double[] candidates = {x1 - halfT - hw, x1 + halfT + hw};
+                    for (double cx : candidates) {
+                        double diff = Math.abs(targetX - cx);
+                        if (diff < bestDx) { bestDx = diff; snappedX = cx; }
+                    }
+                }
+            } else if (Math.abs(y1 - y2) < 1.0) { // 수평 벽
+                double minX = Math.min(x1, x2) - hw, maxX = Math.max(x1, x2) + hw;
+                if (targetX >= minX && targetX <= maxX) {
+                    double[] candidates = {y1 - halfT - hd, y1 + halfT + hd};
+                    for (double cy : candidates) {
+                        double diff = Math.abs(targetY - cy);
+                        if (diff < bestDy) { bestDy = diff; snappedY = cy; }
+                    }
+                }
+            }
+        }
+
+        // 2) 다른 가구 외곽 면에 딱 붙이기 / 중심선 맞추기
+        for (Furniture other : plan.getFurniture()) {
+            if (other == f) continue;
+            double orad = Math.toRadians(other.getRotation());
+            double ocos = Math.abs(Math.cos(orad)), osin = Math.abs(Math.sin(orad));
+            double ohw = (other.getWidth() * ocos + other.getDepth() * osin) * 0.5;
+            double ohd = (other.getWidth() * osin + other.getDepth() * ocos) * 0.5;
+
+            if (Math.abs(targetY - other.getY()) <= hd + ohd + 80.0) {
+                double[] candidatesX = {other.getX() - ohw - hw, other.getX() + ohw + hw};
+                for (double cx : candidatesX) {
+                    double diff = Math.abs(targetX - cx);
+                    if (diff < bestDx) { bestDx = diff; snappedX = cx; }
+                }
+            }
+            if (Math.abs(targetX - other.getX()) <= hw + ohw + 80.0) {
+                double[] candidatesY = {other.getY() - ohd - hd, other.getY() + ohd + hd};
+                for (double cy : candidatesY) {
+                    double diff = Math.abs(targetY - cy);
+                    if (diff < bestDy) { bestDy = diff; snappedY = cy; }
+                }
+            }
+        }
+
+        return new Point2D(snappedX, snappedY);
+    }
+
+    /** 가구는 객체 스냅(벽/가구 면) 및 100mm 그리드 스냅으로 붙는다. */
     private Point2D placePoint(double mx, double my) {
         Point2D p = screenToWorld(mx, my);
+        if (ghostFurniture != null) {
+            return snapFurniturePosition(ghostFurniture, p.x(), p.y());
+        }
         return gridSnap ? new Point2D(snap(p.x(), 100), snap(p.y(), 100)) : p;
     }
 
@@ -811,6 +910,7 @@ public class PlanEditor extends JPanel {
                     repaint();
                 } else if (draggingWall != null) {
                     Point2D p = resolvePoint(e.getX(), e.getY());
+                    cursor = p;
                     Point2D newStart = (dragWallHandle == 0) ? p : draggingWall.start();
                     Point2D newEnd = (dragWallHandle == 1) ? p : draggingWall.end();
                     if (newStart.distanceTo(newEnd) >= 10) {
@@ -826,8 +926,8 @@ public class PlanEditor extends JPanel {
                     }
                 } else if (dragging != null) {
                     Point2D w = screenToWorld(e.getX(), e.getY());
-                    double nx = w.x() + dragOffset.x(), ny = w.y() + dragOffset.y();
-                    if (gridSnap) { nx = snap(nx, 100); ny = snap(ny, 100); }
+                    Point2D snapped = snapFurniturePosition(dragging, w.x() + dragOffset.x(), w.y() + dragOffset.y());
+                    double nx = snapped.x(), ny = snapped.y();
                     if (nx != dragging.getX() || ny != dragging.getY()) {
                         if (!dragMoved) {              // 실제로 움직였을 때만 실행 취소 기록
                             undoStack.push(dragSnapshot);
@@ -937,6 +1037,19 @@ public class PlanEditor extends JPanel {
     // 그리기
     // =====================================================================
 
+    /** 평면도 이미지를 도면 배경(0,0 ~ widthMm, heightMm)에 반투명으로 깔아 문/창문 배치를 돕는다. */
+    public void setBackgroundTrace(java.awt.image.BufferedImage img, double widthMm, double heightMm) {
+        this.bgTraceImage = img;
+        this.bgTraceWidthMm = widthMm;
+        this.bgTraceHeightMm = heightMm;
+        repaint();
+    }
+
+    public void clearBackgroundTrace() {
+        this.bgTraceImage = null;
+        repaint();
+    }
+
     @Override
     protected void paintComponent(Graphics g0) {
         super.paintComponent(g0);
@@ -946,6 +1059,16 @@ public class PlanEditor extends JPanel {
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 
         drawGrid(g);
+        if (bgTraceImage != null) {
+            Composite oldComp = g.getComposite();
+            g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, bgTraceAlpha));
+            int x0 = (int) Math.round(sx(0));
+            int y0 = (int) Math.round(sy(0));
+            int wPx = (int) Math.round(bgTraceWidthMm * scale);
+            int hPx = (int) Math.round(bgTraceHeightMm * scale);
+            g.drawImage(bgTraceImage, x0, y0, wPx, hPx, null);
+            g.setComposite(oldComp);
+        }
         drawRooms(g);
         drawWalls(g);
         for (Opening o : plan.getOpenings()) drawOpening(g, o, false, o == selected);
