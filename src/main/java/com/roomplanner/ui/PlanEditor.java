@@ -501,6 +501,30 @@ public class PlanEditor extends JPanel {
     private Point2D resolvePoint(double mx, double my) {
         Point2D p = screenToWorld(mx, my);
         snapKind = SnapKind.NONE;
+        double step = gridStep();
+        Point2D start = lastPoint();
+
+        if (ortho && start != null && tool == Tool.WALL) {
+            double dx = Math.abs(p.x() - start.x()), dy = Math.abs(p.y() - start.y());
+            boolean horiz = dx >= dy;
+            Point2D orthoP = horiz ? new Point2D(p.x(), start.y()) : new Point2D(start.x(), p.y());
+
+            if (objectSnap) {
+                Point2D hit = findOrthoSnapTarget(start, orthoP, horiz);
+                if (hit != null) {
+                    snapKind = SnapKind.END;
+                    return hit;
+                }
+            }
+            if (gridSnap) {
+                snapKind = SnapKind.GRID;
+                return horiz
+                        ? new Point2D(snap(p.x(), step), start.y())
+                        : new Point2D(start.x(), snap(p.y(), step));
+            }
+            return orthoP;
+        }
+
         if (objectSnap) {
             Point2D hit = findEndpointNear(p);
             if (hit != null) {
@@ -508,18 +532,74 @@ public class PlanEditor extends JPanel {
                 return hit;
             }
         }
-        double step = gridStep();
-        Point2D start = lastPoint();
-        if (ortho && start != null && tool == Tool.WALL) {
-            double dx = Math.abs(p.x() - start.x()), dy = Math.abs(p.y() - start.y());
-            if (dx >= dy) return new Point2D(gridSnap ? snap(p.x(), step) : p.x(), start.y());
-            return new Point2D(start.x(), gridSnap ? snap(p.y(), step) : p.y());
-        }
         if (gridSnap) {
             snapKind = SnapKind.GRID;
             return new Point2D(snap(p.x(), step), snap(p.y(), step));
         }
         return p;
+    }
+
+    /**
+     * 직교 모드(ortho)에서 수직·수평 방향을 유지한 채 기존 벽 선분과의 교차점 또는 다른 끝점 축 정렬 위치로 스냅한다.
+     * (예: 수직으로 벽을 내릴 때 아래쪽 벽 선분에 수직 상태를 유지한 채 딱 달라붙음)
+     */
+    private Point2D findOrthoSnapTarget(Point2D start, Point2D orthoP, boolean horizontal) {
+        double tol = SNAP_RADIUS_PX / scale;
+        double bestDist = tol;
+        Point2D bestPt = null;
+
+        // 1순위: 직교선(수평 y=start.y 또는 수직 x=start.x)과 기존 벽 선분의 교차점
+        for (Wall w : plan.getWalls()) {
+            if (w == draggingWall) continue;
+            Point2D a = w.start(), b = w.end();
+            if (horizontal) {
+                double y = start.y();
+                double minY = Math.min(a.y(), b.y()) - 1e-6, maxY = Math.max(a.y(), b.y()) + 1e-6;
+                if (y >= minY && y <= maxY && Math.abs(b.y() - a.y()) > 1e-6) {
+                    double t = (y - a.y()) / (b.y() - a.y());
+                    double ix = a.x() + t * (b.x() - a.x());
+                    double d = Math.abs(ix - orthoP.x());
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestPt = new Point2D(ix, y);
+                    }
+                }
+            } else {
+                double x = start.x();
+                double minX = Math.min(a.x(), b.x()) - 1e-6, maxX = Math.max(a.x(), b.x()) + 1e-6;
+                if (x >= minX && x <= maxX && Math.abs(b.x() - a.x()) > 1e-6) {
+                    double t = (x - a.x()) / (b.x() - a.x());
+                    double iy = a.y() + t * (b.y() - a.y());
+                    double d = Math.abs(iy - orthoP.y());
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestPt = new Point2D(x, iy);
+                    }
+                }
+            }
+        }
+        if (bestPt != null) return bestPt;
+
+        // 2순위: 다른 벽 끝점 또는 체인 점의 X/Y 축 정렬 스냅
+        for (Wall w : plan.getWalls()) {
+            if (w == draggingWall) continue;
+            for (Point2D q : new Point2D[]{w.start(), w.end()}) {
+                double d = horizontal ? Math.abs(q.x() - orthoP.x()) : Math.abs(q.y() - orthoP.y());
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestPt = horizontal ? new Point2D(q.x(), start.y()) : new Point2D(start.x(), q.y());
+                }
+            }
+        }
+        for (Point2D q : chain) {
+            if (q == start) continue;
+            double d = horizontal ? Math.abs(q.x() - orthoP.x()) : Math.abs(q.y() - orthoP.y());
+            if (d < bestDist) {
+                bestDist = d;
+                bestPt = horizontal ? new Point2D(q.x(), start.y()) : new Point2D(start.x(), q.y());
+            }
+        }
+        return bestPt;
     }
 
     private Point2D findEndpointNear(Point2D p) {
