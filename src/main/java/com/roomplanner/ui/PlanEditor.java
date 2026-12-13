@@ -79,6 +79,8 @@ public class PlanEditor extends JPanel {
     private boolean dragMoved;
     private Wall draggingWall;             // 선택 도구로 끝점을 끌고 있는 벽
     private int dragWallHandle = -1;       // 0: start, 1: end
+    private Opening draggingOpening;       // 선택 도구로 벽을 따라 끌고 있는 문/창문
+    private double dragOpeningOffsetDelta; // 잡은 위치와 offset 차이
     private Consumer<Object> selectionListener;
 
     private int lastMouseX, lastMouseY;
@@ -950,6 +952,11 @@ public class PlanEditor extends JPanel {
                             dragOffset = new Point2D(f.getX() - w.x(), f.getY() - w.y());
                             dragSnapshot = PlanIO.toText(plan);
                             dragMoved = false;
+                        } else if (selected instanceof Opening op) { // 문/창문은 벽을 따라 잡고 끌 수 있다
+                            draggingOpening = op;
+                            dragOpeningOffsetDelta = op.offset() - op.wall().alongOf(w);
+                            dragSnapshot = PlanIO.toText(plan);
+                            dragMoved = false;
                         }
                     }
                     case FURNITURE -> {
@@ -974,6 +981,7 @@ public class PlanEditor extends JPanel {
             @Override public void mouseReleased(MouseEvent e) {
                 dragging = null;
                 draggingWall = null;
+                draggingOpening = null;
                 dragWallHandle = -1;
                 if (panning) {
                     panning = false;
@@ -1016,6 +1024,37 @@ public class PlanEditor extends JPanel {
                         dragging.setX(nx);
                         dragging.setY(ny);
                         repaint();
+                    }
+                } else if (draggingOpening != null) {
+                    Point2D w = screenToWorld(e.getX(), e.getY());
+                    Wall wall = draggingOpening.wall();
+                    double maxOffset = Math.max(0.0, wall.length() - draggingOpening.width());
+                    double rawOffset = wall.alongOf(w) + dragOpeningOffsetDelta;
+                    if (gridSnap) rawOffset = snap(rawOffset, 50);
+                    double newOffset = clamp(rawOffset, 0.0, maxOffset);
+
+                    if (Math.abs(newOffset - draggingOpening.offset()) >= 0.5) {
+                        Opening moved = new Opening(
+                                draggingOpening.type(), wall, newOffset,
+                                draggingOpening.width(), draggingOpening.sill(), draggingOpening.height());
+                        boolean overlapsOther = false;
+                        for (Opening other : plan.openingsOf(wall)) {
+                            if (other != draggingOpening && moved.overlaps(other)) {
+                                overlapsOther = true;
+                                break;
+                            }
+                        }
+                        if (!overlapsOther) {
+                            if (!dragMoved) {
+                                undoStack.push(dragSnapshot);
+                                dragMoved = true;
+                            }
+                            plan.removeOpening(draggingOpening);
+                            plan.addOpening(moved);
+                            draggingOpening = moved;
+                            setSelected(moved);
+                            repaint();
+                        }
                     }
                 } else {
                     mouseMoved(e);
@@ -1391,7 +1430,7 @@ public class PlanEditor extends JPanel {
         g.setColor(new Color(90, 90, 100));
         String hint = switch (tool) {
             case WALL -> "클릭: 점 지정 · 시작점으로 돌아오면 방 자동 생성 · 숫자+Enter: 길이 입력 · 우클릭/ESC: 종료";
-            case SELECT -> "클릭: 선택 · 가구는 드래그로 이동 · R: 회전 · C: 색상 · N: 이름 · Delete: 삭제";
+            case SELECT -> "클릭: 선택 · 가구/문 드래그로 이동 · 더블클릭: 크기 · R: 회전 · C: 색상 · N: 이름 · Delete: 삭제";
             case DOOR -> "벽 위에 마우스를 올리고 클릭하면 문이 놓입니다";
             case WINDOW -> "벽 위에 마우스를 올리고 클릭하면 창문이 놓입니다";
             case FURNITURE -> "클릭: 가구 배치 · R: 90도 회전 · 굵은 선이 앞면 · 빨강: 겹침 · 우클릭/ESC: 끝내기";
