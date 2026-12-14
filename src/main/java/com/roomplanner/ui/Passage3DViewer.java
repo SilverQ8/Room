@@ -145,7 +145,7 @@ public class Passage3DViewer extends JFXPanel {
             if (e.isPrimaryButtonDown()) {
                 camRotY.setAngle(camRotY.getAngle() + dx * 0.42);
                 camRotX.setAngle(Math.max(-89, Math.min(-4, camRotX.getAngle() - dy * 0.32)));
-            } else if (e.isSecondaryButtonDown() || e.isMiddleButtonDown()) {
+            } else if (e.isSecondaryButtonDown()) {   // 이동 (우클릭 드래그)
                 double k = dist / 800.0;
                 double yaw = Math.toRadians(camRotY.getAngle());
                 pivot.setX(pivot.getX() - dx * k * Math.cos(yaw) + dy * k * Math.sin(yaw));

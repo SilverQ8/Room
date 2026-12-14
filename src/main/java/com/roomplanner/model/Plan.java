@@ -63,6 +63,52 @@ public class Plan {
     public void removeOpening(Opening o) { openings.removeIf(x -> x == o); }
     public void removeFurniture(Furniture f) { furniture.removeIf(x -> x == f); }
 
+    /**
+     * 도면 전체를 pivot 기준으로 균일하게 k배 한다 (가로·세로 같은 비율이라 모양은 그대로).
+     * <ul>
+     *   <li>k배가 되는 것: 벽의 좌표(= 길이), 방의 꼭짓점(= 면적은 k²배), 가구의 놓인 위치,
+     *       문/창이 벽 위에서 놓인 위치(벽 길이에 대한 중심 비율 유지)</li>
+     *   <li>그대로인 것: 벽 두께·높이, 문/창의 폭·높이, 가구 자체의 크기·방향 (실제 물건 크기이므로)</li>
+     * </ul>
+     * 벽과 방은 불변 객체(record)라 새로 만들어 교체하므로, 이 호출 뒤에는 이전에 들고 있던 Wall/Room/Opening
+     * 참조가 도면 안에 없다 (선택 상태를 비워야 한다).
+     */
+    public void scaleLayout(Point2D pivot, double k) {
+        if (!(k > 0) || Double.isInfinite(k)) {
+            throw new IllegalArgumentException("배율은 0보다 큰 유한한 수여야 합니다: " + k);
+        }
+        IdentityHashMap<Wall, Wall> renamed = new IdentityHashMap<>();
+        for (int i = 0; i < walls.size(); i++) {
+            Wall w = walls.get(i);
+            Wall nw = new Wall(scaledPoint(w.start(), pivot, k), scaledPoint(w.end(), pivot, k), w.thickness(), w.height());
+            renamed.put(w, nw);
+            walls.set(i, nw);
+        }
+        for (int i = 0; i < openings.size(); i++) {
+            Opening o = openings.get(i);
+            Wall nw = renamed.get(o.wall());
+            if (nw == null) continue;
+            double center = (o.offset() + o.width() / 2) * k;               // 벽을 따라 잰 중심 위치도 k배
+            double offset = Math.max(0, Math.min(nw.length() - o.width(), center - o.width() / 2));
+            openings.set(i, new Opening(o.type(), nw, offset, o.width(), o.sill(), o.height()));
+        }
+        for (int i = 0; i < rooms.size(); i++) {
+            Room r = rooms.get(i);
+            List<Point2D> moved = new ArrayList<>();
+            for (Point2D c : r.getCorners()) moved.add(scaledPoint(c, pivot, k));
+            rooms.set(i, new Room(r.getName(), r.getFillRgb(), moved));
+        }
+        for (Furniture f : furniture) {
+            Point2D p = scaledPoint(new Point2D(f.getX(), f.getY()), pivot, k);
+            f.setX(p.x());
+            f.setY(p.y());
+        }
+    }
+
+    private static Point2D scaledPoint(Point2D p, Point2D pivot, double k) {
+        return new Point2D(pivot.x() + (p.x() - pivot.x()) * k, pivot.y() + (p.y() - pivot.y()) * k);
+    }
+
     public boolean isEmpty() {
         return walls.isEmpty() && rooms.isEmpty() && furniture.isEmpty();
     }

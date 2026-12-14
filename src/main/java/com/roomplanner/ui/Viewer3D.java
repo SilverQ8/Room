@@ -139,7 +139,7 @@ public class Viewer3D extends JFXPanel {
             if (e.isPrimaryButtonDown()) {                       // 회전
                 rotY.setAngle(rotY.getAngle() + dx * 0.4);
                 rotX.setAngle(Math.max(-89, Math.min(-2, rotX.getAngle() - dy * 0.3)));
-            } else if (e.isSecondaryButtonDown() || e.isMiddleButtonDown()) {   // 이동
+            } else if (e.isSecondaryButtonDown()) {   // 이동 (우클릭 드래그)
                 double k = dist / 800, yaw = Math.toRadians(rotY.getAngle());
                 pivot.setX(pivot.getX() - dx * k * Math.cos(yaw) + dy * k * Math.sin(yaw));
                 pivot.setZ(pivot.getZ() + dx * k * Math.sin(yaw) + dy * k * Math.cos(yaw));

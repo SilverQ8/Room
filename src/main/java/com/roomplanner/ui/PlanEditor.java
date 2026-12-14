@@ -7,6 +7,7 @@ import com.roomplanner.model.PlanIO;
 import com.roomplanner.model.Point2D;
 import com.roomplanner.model.Room;
 import com.roomplanner.model.Wall;
+import com.roomplanner.service.PlanFootprint;
 
 import javax.swing.*;
 import java.awt.*;
@@ -79,16 +80,20 @@ public class PlanEditor extends JPanel {
     private boolean dragMoved;
     private Wall draggingWall;             // 선택 도구로 끝점을 끌고 있는 벽
     private int dragWallHandle = -1;       // 0: start, 1: end
-    private Opening draggingOpening;       // 선택 도구로 벽을 따라 끌고 있는 문/창문
-    private double dragOpeningOffsetDelta; // 잡은 위치와 offset 차이
     private Consumer<Object> selectionListener;
 
     private int lastMouseX, lastMouseY;
     private boolean panning;
+    // 오른쪽 버튼: 끌면 화면 이동, 거의 끌지 않고 떼면 기존 우클릭 동작(그리기 종료/도구 취소/선택 해제)
+    private boolean rightDown;
+    private int rightPressX, rightPressY;
+    private static final int PAN_START_PX = 4;
 
     // ---- 배경 평면도 이미지 트레이싱 (선택적) ----
     private java.awt.image.BufferedImage bgTraceImage;
+    private double bgTraceX, bgTraceY;                 // 배경 이미지 왼쪽 위 모서리의 도면 좌표(mm). 도면 크기를 바꾸면 같이 움직인다
     private double bgTraceWidthMm, bgTraceHeightMm;
+    private static final String TRACE_MARK = "#TRACE ";   // 크기 보정 실행 취소 기록에 배경 위치/크기를 함께 담는 표시
     private float bgTraceAlpha = 0.35f;
 
     private Consumer<String> statusListener = s -> {};
@@ -177,11 +182,66 @@ public class PlanEditor extends JPanel {
 
     public void undo() {
         if (undoStack.isEmpty()) return;
-        plan = PlanIO.fromText(undoStack.pop());
+        String snapshot = undoStack.pop();
+        boolean wasScale = snapshot.startsWith(TRACE_MARK);
+        if (wasScale) {
+            int nl = snapshot.indexOf('\n');
+            restoreTrace(snapshot.substring(TRACE_MARK.length(), nl));
+            snapshot = snapshot.substring(nl + 1);
+        }
+        plan = PlanIO.fromText(snapshot);
         selected = null;
         chain.clear();
         input.setLength(0);
+        if (wasScale) zoomExtents();   // 되돌려서 크기가 바뀐 도면이 화면 밖으로 나가지 않게
         repaint();
+    }
+
+    /**
+     * 도면 전체를 k배 한다 (건축물대장 면적에 맞추기 등). 가로·세로 같은 비율이라 모양은 그대로이고,
+     * 문/창/가구 자체의 크기와 벽 두께는 그대로다. 깔아 둔 배경 평면도 이미지도 같이 커져서 도면과 계속 맞는다.
+     * 실행 취소(Ctrl+Z)로 한 번에 되돌릴 수 있다.
+     */
+    public void scaleAll(double k) {
+        if (!(k > 0) || Double.isInfinite(k) || Math.abs(k - 1) < 1e-9) return;
+        if (plan.getWalls().isEmpty() && plan.getRooms().isEmpty()) return;   // 키울 도면이 없으면 실행 취소 기록도 남기지 않는다
+        Point2D pivot = PlanFootprint.centerOf(plan);
+        undoStack.push(TRACE_MARK + traceState() + "\n" + PlanIO.toText(plan));
+        while (undoStack.size() > UNDO_LIMIT) undoStack.removeLast();
+
+        plan.scaleLayout(pivot, k);
+        if (bgTraceImage != null) {
+            bgTraceX = pivot.x() + (bgTraceX - pivot.x()) * k;
+            bgTraceY = pivot.y() + (bgTraceY - pivot.y()) * k;
+            bgTraceWidthMm *= k;
+            bgTraceHeightMm *= k;
+        }
+        chain.clear();
+        input.setLength(0);
+        ghost = null;
+        ghostFurniture = null;
+        dragging = null;
+        draggingWall = null;
+        setSelected(null);   // 벽/방/문이 새 객체로 바뀌었으니 이전 선택은 무효
+        zoomExtents();
+        fireStatus();
+    }
+
+    private String traceState() {
+        return bgTraceX + " " + bgTraceY + " " + bgTraceWidthMm + " " + bgTraceHeightMm;
+    }
+
+    private void restoreTrace(String state) {
+        String[] t = state.trim().split(" ");
+        if (bgTraceImage == null || t.length != 4) return;
+        try {
+            bgTraceX = Double.parseDouble(t[0]);
+            bgTraceY = Double.parseDouble(t[1]);
+            bgTraceWidthMm = Double.parseDouble(t[2]);
+            bgTraceHeightMm = Double.parseDouble(t[3]);
+        } catch (NumberFormatException ignored) {
+            // 기록이 깨졌으면 배경은 그대로 둔다
+        }
     }
 
     public void deleteSelected() {
@@ -503,30 +563,6 @@ public class PlanEditor extends JPanel {
     private Point2D resolvePoint(double mx, double my) {
         Point2D p = screenToWorld(mx, my);
         snapKind = SnapKind.NONE;
-        double step = gridStep();
-        Point2D start = lastPoint();
-
-        if (ortho && start != null && tool == Tool.WALL) {
-            double dx = Math.abs(p.x() - start.x()), dy = Math.abs(p.y() - start.y());
-            boolean horiz = dx >= dy;
-            Point2D orthoP = horiz ? new Point2D(p.x(), start.y()) : new Point2D(start.x(), p.y());
-
-            if (objectSnap) {
-                Point2D hit = findOrthoSnapTarget(start, orthoP, horiz);
-                if (hit != null) {
-                    snapKind = SnapKind.END;
-                    return hit;
-                }
-            }
-            if (gridSnap) {
-                snapKind = SnapKind.GRID;
-                return horiz
-                        ? new Point2D(snap(p.x(), step), start.y())
-                        : new Point2D(start.x(), snap(p.y(), step));
-            }
-            return orthoP;
-        }
-
         if (objectSnap) {
             Point2D hit = findEndpointNear(p);
             if (hit != null) {
@@ -534,74 +570,18 @@ public class PlanEditor extends JPanel {
                 return hit;
             }
         }
+        double step = gridStep();
+        Point2D start = lastPoint();
+        if (ortho && start != null && tool == Tool.WALL) {
+            double dx = Math.abs(p.x() - start.x()), dy = Math.abs(p.y() - start.y());
+            if (dx >= dy) return new Point2D(gridSnap ? snap(p.x(), step) : p.x(), start.y());
+            return new Point2D(start.x(), gridSnap ? snap(p.y(), step) : p.y());
+        }
         if (gridSnap) {
             snapKind = SnapKind.GRID;
             return new Point2D(snap(p.x(), step), snap(p.y(), step));
         }
         return p;
-    }
-
-    /**
-     * 직교 모드(ortho)에서 수직·수평 방향을 유지한 채 기존 벽 선분과의 교차점 또는 다른 끝점 축 정렬 위치로 스냅한다.
-     * (예: 수직으로 벽을 내릴 때 아래쪽 벽 선분에 수직 상태를 유지한 채 딱 달라붙음)
-     */
-    private Point2D findOrthoSnapTarget(Point2D start, Point2D orthoP, boolean horizontal) {
-        double tol = SNAP_RADIUS_PX / scale;
-        double bestDist = tol;
-        Point2D bestPt = null;
-
-        // 1순위: 직교선(수평 y=start.y 또는 수직 x=start.x)과 기존 벽 선분의 교차점
-        for (Wall w : plan.getWalls()) {
-            if (w == draggingWall) continue;
-            Point2D a = w.start(), b = w.end();
-            if (horizontal) {
-                double y = start.y();
-                double minY = Math.min(a.y(), b.y()) - 1e-6, maxY = Math.max(a.y(), b.y()) + 1e-6;
-                if (y >= minY && y <= maxY && Math.abs(b.y() - a.y()) > 1e-6) {
-                    double t = (y - a.y()) / (b.y() - a.y());
-                    double ix = a.x() + t * (b.x() - a.x());
-                    double d = Math.abs(ix - orthoP.x());
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestPt = new Point2D(ix, y);
-                    }
-                }
-            } else {
-                double x = start.x();
-                double minX = Math.min(a.x(), b.x()) - 1e-6, maxX = Math.max(a.x(), b.x()) + 1e-6;
-                if (x >= minX && x <= maxX && Math.abs(b.x() - a.x()) > 1e-6) {
-                    double t = (x - a.x()) / (b.x() - a.x());
-                    double iy = a.y() + t * (b.y() - a.y());
-                    double d = Math.abs(iy - orthoP.y());
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestPt = new Point2D(x, iy);
-                    }
-                }
-            }
-        }
-        if (bestPt != null) return bestPt;
-
-        // 2순위: 다른 벽 끝점 또는 체인 점의 X/Y 축 정렬 스냅
-        for (Wall w : plan.getWalls()) {
-            if (w == draggingWall) continue;
-            for (Point2D q : new Point2D[]{w.start(), w.end()}) {
-                double d = horizontal ? Math.abs(q.x() - orthoP.x()) : Math.abs(q.y() - orthoP.y());
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestPt = horizontal ? new Point2D(q.x(), start.y()) : new Point2D(start.x(), q.y());
-                }
-            }
-        }
-        for (Point2D q : chain) {
-            if (q == start) continue;
-            double d = horizontal ? Math.abs(q.x() - orthoP.x()) : Math.abs(q.y() - orthoP.y());
-            if (d < bestDist) {
-                bestDist = d;
-                bestPt = horizontal ? new Point2D(q.x(), start.y()) : new Point2D(start.x(), q.y());
-            }
-        }
-        return bestPt;
     }
 
     private Point2D findEndpointNear(Point2D p) {
@@ -727,6 +707,13 @@ public class PlanEditor extends JPanel {
     private void finishChain() {
         chain.clear();
         input.setLength(0);
+    }
+
+    /** 끌지 않고 우클릭만 했을 때: 가구 배치는 끝내고, 그리던 벽은 마치고, 그 외에는 선택을 푼다. */
+    private void rightClickAction() {
+        if (tool == Tool.FURNITURE) setTool(Tool.SELECT);
+        else if (tool == Tool.WALL && !chain.isEmpty()) finishChain();
+        else selected = null;
     }
 
     /** 입력해 둔 숫자(mm)만큼, 마우스가 가리키는 방향으로 벽을 만든다. */
@@ -906,19 +893,15 @@ public class PlanEditor extends JPanel {
                 requestFocusInWindow();
                 lastMouseX = e.getX();
                 lastMouseY = e.getY();
-                if (SwingUtilities.isMiddleMouseButton(e)) {
-                    panning = true;
-                    setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+                if (e.getButton() == MouseEvent.BUTTON3) {
+                    // 우클릭: 끌면 화면 이동. 끌지 않고 떼면(mouseReleased) 기존 우클릭 동작을 한다.
+                    rightDown = true;
+                    panning = false;
+                    rightPressX = e.getX();
+                    rightPressY = e.getY();
                     return;
                 }
-                if (SwingUtilities.isRightMouseButton(e)) {
-                    if (tool == Tool.FURNITURE) setTool(Tool.SELECT);
-                    else if (tool == Tool.WALL && !chain.isEmpty()) finishChain();
-                    else selected = null;
-                    repaint();
-                    return;
-                }
-                if (!SwingUtilities.isLeftMouseButton(e)) return;
+                if (!SwingUtilities.isLeftMouseButton(e)) return;   // 휠(가운데) 버튼은 쓰지 않는다
                 switch (tool) {
                     case WALL -> commitPoint(resolvePoint(e.getX(), e.getY()));
                     case SELECT -> {
@@ -952,11 +935,6 @@ public class PlanEditor extends JPanel {
                             dragOffset = new Point2D(f.getX() - w.x(), f.getY() - w.y());
                             dragSnapshot = PlanIO.toText(plan);
                             dragMoved = false;
-                        } else if (selected instanceof Opening op) { // 문/창문은 벽을 따라 잡고 끌 수 있다
-                            draggingOpening = op;
-                            dragOpeningOffsetDelta = op.offset() - op.wall().alongOf(w);
-                            dragSnapshot = PlanIO.toText(plan);
-                            dragMoved = false;
                         }
                     }
                     case FURNITURE -> {
@@ -979,18 +957,29 @@ public class PlanEditor extends JPanel {
             }
 
             @Override public void mouseReleased(MouseEvent e) {
-                dragging = null;
-                draggingWall = null;
-                draggingOpening = null;
-                dragWallHandle = -1;
-                if (panning) {
+                if (e.getButton() == MouseEvent.BUTTON3 && rightDown) {
+                    boolean wasPanning = panning;
+                    rightDown = false;
                     panning = false;
                     setCursor(Cursor.getDefaultCursor());
+                    if (!wasPanning) rightClickAction();
+                    repaint();
+                    return;
                 }
+                dragging = null;
+                draggingWall = null;
+                dragWallHandle = -1;
             }
 
             @Override public void mouseDragged(MouseEvent e) {
-                if (panning) {
+                if (rightDown) {
+                    if (!panning) {
+                        if (Math.hypot(e.getX() - rightPressX, e.getY() - rightPressY) < PAN_START_PX) return;   // 손 떨림은 클릭으로 본다
+                        panning = true;
+                        lastMouseX = rightPressX;   // 처음 눌렀던 자리부터 따라가서 화면이 튀지 않게 한다
+                        lastMouseY = rightPressY;
+                        setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+                    }
                     offX -= (e.getX() - lastMouseX) / scale;
                     offY -= (e.getY() - lastMouseY) / scale;
                     lastMouseX = e.getX();
@@ -1024,37 +1013,6 @@ public class PlanEditor extends JPanel {
                         dragging.setX(nx);
                         dragging.setY(ny);
                         repaint();
-                    }
-                } else if (draggingOpening != null) {
-                    Point2D w = screenToWorld(e.getX(), e.getY());
-                    Wall wall = draggingOpening.wall();
-                    double maxOffset = Math.max(0.0, wall.length() - draggingOpening.width());
-                    double rawOffset = wall.alongOf(w) + dragOpeningOffsetDelta;
-                    if (gridSnap) rawOffset = snap(rawOffset, 50);
-                    double newOffset = clamp(rawOffset, 0.0, maxOffset);
-
-                    if (Math.abs(newOffset - draggingOpening.offset()) >= 0.5) {
-                        Opening moved = new Opening(
-                                draggingOpening.type(), wall, newOffset,
-                                draggingOpening.width(), draggingOpening.sill(), draggingOpening.height());
-                        boolean overlapsOther = false;
-                        for (Opening other : plan.openingsOf(wall)) {
-                            if (other != draggingOpening && moved.overlaps(other)) {
-                                overlapsOther = true;
-                                break;
-                            }
-                        }
-                        if (!overlapsOther) {
-                            if (!dragMoved) {
-                                undoStack.push(dragSnapshot);
-                                dragMoved = true;
-                            }
-                            plan.removeOpening(draggingOpening);
-                            plan.addOpening(moved);
-                            draggingOpening = moved;
-                            setSelected(moved);
-                            repaint();
-                        }
                     }
                 } else {
                     mouseMoved(e);
@@ -1159,6 +1117,8 @@ public class PlanEditor extends JPanel {
     /** 평면도 이미지를 도면 배경(0,0 ~ widthMm, heightMm)에 반투명으로 깔아 문/창문 배치를 돕는다. */
     public void setBackgroundTrace(java.awt.image.BufferedImage img, double widthMm, double heightMm) {
         this.bgTraceImage = img;
+        this.bgTraceX = 0;
+        this.bgTraceY = 0;
         this.bgTraceWidthMm = widthMm;
         this.bgTraceHeightMm = heightMm;
         repaint();
@@ -1181,8 +1141,8 @@ public class PlanEditor extends JPanel {
         if (bgTraceImage != null) {
             Composite oldComp = g.getComposite();
             g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, bgTraceAlpha));
-            int x0 = (int) Math.round(sx(0));
-            int y0 = (int) Math.round(sy(0));
+            int x0 = (int) Math.round(sx(bgTraceX));
+            int y0 = (int) Math.round(sy(bgTraceY));
             int wPx = (int) Math.round(bgTraceWidthMm * scale);
             int hPx = (int) Math.round(bgTraceHeightMm * scale);
             g.drawImage(bgTraceImage, x0, y0, wPx, hPx, null);
@@ -1430,12 +1390,12 @@ public class PlanEditor extends JPanel {
         g.setColor(new Color(90, 90, 100));
         String hint = switch (tool) {
             case WALL -> "클릭: 점 지정 · 시작점으로 돌아오면 방 자동 생성 · 숫자+Enter: 길이 입력 · 우클릭/ESC: 종료";
-            case SELECT -> "클릭: 선택 · 가구/문 드래그로 이동 · 더블클릭: 크기 · R: 회전 · C: 색상 · N: 이름 · Delete: 삭제";
+            case SELECT -> "클릭: 선택 · 가구는 드래그로 이동 · R: 회전 · C: 색상 · N: 이름 · Delete: 삭제";
             case DOOR -> "벽 위에 마우스를 올리고 클릭하면 문이 놓입니다";
             case WINDOW -> "벽 위에 마우스를 올리고 클릭하면 창문이 놓입니다";
             case FURNITURE -> "클릭: 가구 배치 · R: 90도 회전 · 굵은 선이 앞면 · 빨강: 겹침 · 우클릭/ESC: 끝내기";
         };
         g.drawString(hint, 10, 18);
-        g.drawString("휠: 확대/축소 · 휠 버튼 드래그: 이동 · Home: 전체 보기 · Ctrl+Z: 실행 취소 · L/V/D/W/F: 도구 전환", 10, getHeight() - 10);
+        g.drawString("휠: 확대/축소 · 우클릭 드래그: 화면 이동 · Home: 전체 보기 · Ctrl+Z: 실행 취소 · L/V/D/W/F: 도구 전환", 10, getHeight() - 10);
     }
 }
