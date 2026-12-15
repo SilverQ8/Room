@@ -16,8 +16,11 @@ import javax.swing.border.LineBorder;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 /**
  * 도면에 배치된 가구들이 선택한 문을 통과할 수 있는지 여부를 즉시 판정하여 보여주는 다이얼로그.
@@ -49,24 +52,60 @@ public class DoorPassageCheckDialog extends JDialog {
     private final JLabel detailRecLbl = new JLabel();
     private final JPanel posesPanel = new JPanel();
 
+    private final JPanel rootPanel = new JPanel(new BorderLayout());
+    private final boolean embedded;
+    private final BiConsumer<Furniture, Opening> onSimulateSelected;
+    private final Runnable onBackToEditor;
+
     private List<CheckResult> currentResults = new ArrayList<>();
 
     public DoorPassageCheckDialog(JFrame parent, Plan plan, List<Furniture> furnitures, List<Opening> doors,
                                   Furniture preselectedFurniture, Opening preselectedDoor) {
-        super(parent, "가구 문 통과 가능 여부 판정", true);
+        this(parent, plan, furnitures, doors, preselectedFurniture, preselectedDoor, false, null, null);
+    }
+
+    public static DoorPassageCheckDialog createEmbedded(Plan plan, List<Furniture> furnitures, List<Opening> doors,
+                                                        Furniture preselectedFurniture, Opening preselectedDoor,
+                                                        BiConsumer<Furniture, Opening> onSimulateSelected,
+                                                        Runnable onBackToEditor) {
+        return new DoorPassageCheckDialog(null, plan, furnitures, doors, preselectedFurniture, preselectedDoor,
+                true, onSimulateSelected, onBackToEditor);
+    }
+
+    private DoorPassageCheckDialog(JFrame parent, Plan plan, List<Furniture> furnitures, List<Opening> doors,
+                                   Furniture preselectedFurniture, Opening preselectedDoor,
+                                   boolean embedded, BiConsumer<Furniture, Opening> onSimulateSelected,
+                                   Runnable onBackToEditor) {
+        super(parent, "가구 문 통과 가능 여부 판정", !embedded);
         this.plan = plan;
         this.furnitures = furnitures;
         this.doors = doors;
+        this.embedded = embedded;
+        this.onSimulateSelected = onSimulateSelected;
+        this.onBackToEditor = onBackToEditor;
 
-        setSize(900, 640);
-        setMinimumSize(new Dimension(760, 520));
-        setLocationRelativeTo(parent);
-        setLayout(new BorderLayout());
-        getContentPane().setBackground(BG_DARK);
+        rootPanel.setBackground(BG_DARK);
+        rootPanel.add(buildHeaderPanel(preselectedDoor), BorderLayout.NORTH);
+        rootPanel.add(buildCenterPanel(), BorderLayout.CENTER);
+        rootPanel.add(buildBottomBar(), BorderLayout.SOUTH);
 
-        add(buildHeaderPanel(preselectedDoor), BorderLayout.NORTH);
-        add(buildCenterPanel(), BorderLayout.CENTER);
-        add(buildBottomBar(), BorderLayout.SOUTH);
+        if (!embedded) {
+            setSize(900, 640);
+            setMinimumSize(new Dimension(760, 520));
+            setLocationRelativeTo(parent);
+            setContentPane(rootPanel);
+        }
+
+        if (embedded && onSimulateSelected != null) {
+            resultTable.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent e) {
+                    if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
+                        onSimulateSelected.accept(getSelectedFurniture(), getSelectedFocusDoor());
+                    }
+                }
+            });
+        }
 
         evaluateAll();
 
@@ -84,6 +123,26 @@ public class DoorPassageCheckDialog extends JDialog {
             resultTable.setRowSelectionInterval(initialRow, initialRow);
             updateDetailPanel(currentResults.get(initialRow));
         }
+    }
+
+    public JPanel getRootPanel() {
+        return rootPanel;
+    }
+
+    public Furniture getSelectedFurniture() {
+        int row = resultTable.getSelectedRow();
+        if (row >= 0 && row < currentResults.size()) {
+            return currentResults.get(row).furniture();
+        }
+        return furnitures.isEmpty() ? null : furnitures.get(0);
+    }
+
+    public Opening getSelectedFocusDoor() {
+        int row = resultTable.getSelectedRow();
+        if (row >= 0 && row < currentResults.size() && currentResults.get(row).door() != null) {
+            return currentResults.get(row).door();
+        }
+        return doors.isEmpty() ? null : doors.get(0);
     }
 
     private JPanel buildHeaderPanel(Opening preselectedDoor) {
@@ -203,7 +262,7 @@ public class DoorPassageCheckDialog extends JDialog {
         JScrollPane tableScroll = new JScrollPane(resultTable);
         tableScroll.getViewport().setBackground(CARD_BG);
         tableScroll.setBorder(new LineBorder(BORDER_COLOR));
-        tableScroll.setPreferredSize(new Dimension(0, 220));
+        tableScroll.setPreferredSize(new Dimension(0, embedded ? 265 : 235));
 
         // 하단: 선택된 가구 상세 판정 카드
         JPanel detailCard = new JPanel(new BorderLayout(0, 10));
@@ -253,22 +312,56 @@ public class DoorPassageCheckDialog extends JDialog {
     }
 
     private JPanel buildBottomBar() {
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 18, 10));
+        JPanel bar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 10));
         bar.setBackground(PANEL_BG);
         bar.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, BORDER_COLOR));
 
-        JButton closeBtn = new JButton("닫기");
-        closeBtn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
-        closeBtn.setBackground(new Color(0x38, 0x42, 0x50));
-        closeBtn.setForeground(TEXT_LIGHT);
-        closeBtn.setFocusPainted(false);
-        closeBtn.setBorderPainted(false);
-        closeBtn.setPreferredSize(new Dimension(90, 32));
-        closeBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        if (embedded) {
+            if (onSimulateSelected != null) {
+                JButton simBtn = createDarkButton("선택 가구 시뮬레이션 보기", new Color(0x23, 0x5c, 0x3b), Color.WHITE, 176);
+                simBtn.addActionListener(e -> onSimulateSelected.accept(getSelectedFurniture(), getSelectedFocusDoor()));
+                bar.add(simBtn);
+            }
+            if (onBackToEditor != null) {
+                JButton backBtn = createDarkButton("닫기", new Color(0x38, 0x42, 0x50), TEXT_LIGHT, 90);
+                backBtn.addActionListener(e -> onBackToEditor.run());
+                bar.add(backBtn);
+            }
+            return bar;
+        }
+
+        JButton closeBtn = createDarkButton("닫기", new Color(0x38, 0x42, 0x50), TEXT_LIGHT, 90);
         closeBtn.addActionListener(e -> dispose());
 
         bar.add(closeBtn);
         return bar;
+    }
+
+    private JButton createDarkButton(String text, Color bg, Color fg, int width) {
+        JButton btn = new JButton(text) {
+            @Override
+            protected void paintComponent(Graphics g0) {
+                Graphics2D g = (Graphics2D) g0.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                Color fill = getModel().isPressed() ? bg.darker() : getModel().isRollover() ? bg.brighter() : bg;
+                g.setColor(fill);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
+                g.setColor(BORDER_COLOR);
+                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 8, 8);
+                g.dispose();
+                super.paintComponent(g0);
+            }
+        };
+        btn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
+        btn.setForeground(fg);
+        btn.setContentAreaFilled(false);
+        btn.setOpaque(false);
+        btn.setFocusPainted(false);
+        btn.setBorderPainted(false);
+        btn.setRolloverEnabled(true);
+        btn.setPreferredSize(new Dimension(width, 32));
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        return btn;
     }
 
     private void evaluateAll() {

@@ -28,7 +28,6 @@ public class CatalogPanel extends JPanel {
     private static final Color ACCENT = new Color(0x09, 0x69, 0xDA);
     private static final Color TEXT = new Color(0x24, 0x29, 0x2F);
     private static final Color SUB = new Color(0x6E, 0x77, 0x81);
-    private static final Color GREEN = new Color(0x1A, 0x6B, 0x2C);   // 툴바의 "문 통과 여부 확인"과 같은 초록
 
     private final Map<Furniture.Type, Card> cards = new EnumMap<>(Furniture.Type.class);
     private Furniture.Type active;
@@ -76,45 +75,6 @@ public class CatalogPanel extends JPanel {
 
         add(header, BorderLayout.NORTH);
         add(scroll, BorderLayout.CENTER);
-    }
-
-    private final JPanel southActions = new JPanel(new GridLayout(0, 1, 0, 0));
-
-    public void setOnRecommendAction(Runnable onRecommendAction) {
-        addSouthButton("[IKEA] 실시간 가구 추천", ACCENT, onRecommendAction);
-    }
-
-    public void setOnCustomFurnitureAction(Runnable onCustomAction) {
-        addSouthButton("부품으로 가구 만들기", GREEN, onCustomAction);
-    }
-
-    private void addSouthButton(String text, Color fg, Runnable action) {
-        // 윈도우 기본 버튼 모양은 setBackground를 무시해서 흰색으로 나오므로, 배경을 직접 칠해 카드와 색을 맞춘다
-        JButton btn = new JButton(text) {
-            @Override
-            protected void paintComponent(Graphics g) {
-                g.setColor(getModel().isPressed() ? BG : getModel().isRollover() ? CARD_HOVER : CARD);
-                g.fillRect(0, 0, getWidth(), getHeight());
-                super.paintComponent(g);
-            }
-        };
-        btn.setContentAreaFilled(false);
-        btn.setRolloverEnabled(true);
-        btn.setFont(new Font("Malgun Gothic", Font.BOLD, 12));
-        btn.setFocusable(false);
-        btn.setForeground(fg);
-        btn.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, LINE),
-                BorderFactory.createEmptyBorder(11, 14, 11, 14)
-        ));
-        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        btn.addActionListener(e -> action.run());
-        southActions.setBackground(BG);
-        southActions.add(btn);
-        if (southActions.getParent() == null) {
-            add(southActions, BorderLayout.SOUTH);
-        }
-        revalidate();
     }
 
     /** 지금 '가구 배치' 중인 종류를 강조한다 (없으면 null). */

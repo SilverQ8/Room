@@ -82,6 +82,11 @@ public class PassageSimulationDialog extends JDialog {
     private final JComboBox<String> speedCombo = new JComboBox<>(new String[]{"0.6x 느리게", "1.0x 표준", "1.8x 빠르게"});
     private final JLabel livePhaseLabel = new JLabel("시뮬레이션 준비 완료");
 
+    private final JPanel rootPanel = new JPanel(new BorderLayout());
+    private final boolean embedded;
+    private final Runnable onSwitchToTable;
+    private final Runnable onBackToEditor;
+
     private SimulationResult currentResult;
     private int currentFrameIdx = 0;
     private Timer animTimer;
@@ -92,17 +97,29 @@ public class PassageSimulationDialog extends JDialog {
 
     public PassageSimulationDialog(JFrame parent, Plan plan, List<Furniture> furnitures, List<Opening> doors,
                                    Furniture initialFurniture, Opening initialDoor) {
-        super(parent, "가구 문 통과 모션 시뮬레이션 (2D + 3D)", true);
+        this(parent, plan, furnitures, doors, initialFurniture, initialDoor, false, null, null);
+    }
+
+    public static PassageSimulationDialog createEmbedded(Plan plan, List<Furniture> furnitures, List<Opening> doors,
+                                                         Furniture initialFurniture, Opening initialDoor,
+                                                         Runnable onSwitchToTable, Runnable onBackToEditor) {
+        return new PassageSimulationDialog(null, plan, furnitures, doors, initialFurniture, initialDoor,
+                true, onSwitchToTable, onBackToEditor);
+    }
+
+    private PassageSimulationDialog(JFrame parent, Plan plan, List<Furniture> furnitures, List<Opening> doors,
+                                    Furniture initialFurniture, Opening initialDoor,
+                                    boolean embedded, Runnable onSwitchToTable, Runnable onBackToEditor) {
+        super(parent, "가구 문 통과 모션 시뮬레이션 (2D + 3D)", !embedded);
         this.ownerFrame = parent;
         this.plan = plan;
         this.furnitures = furnitures;
         this.doors = doors;
+        this.embedded = embedded;
+        this.onSwitchToTable = onSwitchToTable;
+        this.onBackToEditor = onBackToEditor;
 
-        setSize(1220, 800);
-        setMinimumSize(new Dimension(960, 650));
-        setLocationRelativeTo(parent);
-        setLayout(new BorderLayout());
-        getContentPane().setBackground(BG_DARK);
+        rootPanel.setBackground(BG_DARK);
 
         splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, canvas2D, viewer3D);
         splitPane.setResizeWeight(0.50);
@@ -112,29 +129,75 @@ public class PassageSimulationDialog extends JDialog {
 
         populateSelectors(initialFurniture, initialDoor);
 
-        add(buildHeaderPanel(), BorderLayout.NORTH);
+        rootPanel.add(buildHeaderPanel(), BorderLayout.NORTH);
         applyViewLayout(ViewLayout.SPLIT);
-        add(viewportHost, BorderLayout.CENTER);
-        add(buildBottomPlaybackBar(), BorderLayout.SOUTH);
+        rootPanel.add(viewportHost, BorderLayout.CENTER);
+        rootPanel.add(buildBottomPlaybackBar(), BorderLayout.SOUTH);
+
+        if (!embedded) {
+            setSize(1220, 800);
+            setMinimumSize(new Dimension(960, 650));
+            setLocationRelativeTo(parent);
+            setContentPane(rootPanel);
+        }
 
         setupAnimationTimer();
         recomputeSimulation(true, true);
 
-        addWindowListener(new WindowAdapter() {
-            @Override
-            public void windowOpened(WindowEvent e) {
-                splitPane.setDividerLocation(0.50);
-                canvas2D.fitViewToDoor();
-                if (autoPlayOnOpen) {
-                    startPlayback(); // 창이 열리면 즉시 부드럽게 자동 재생 시작
+        if (!embedded) {
+            addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowOpened(WindowEvent e) {
+                    splitPane.setDividerLocation(0.50);
+                    canvas2D.fitViewToDoor();
+                    if (autoPlayOnOpen) {
+                        startPlayback(); // 창이 열리면 즉시 부드럽게 자동 재생 시작
+                    }
                 }
-            }
 
-            @Override
-            public void windowClosing(WindowEvent e) {
-                stopPlayback();
+                @Override
+                public void windowClosing(WindowEvent e) {
+                    stopPlayback();
+                }
+            });
+        }
+    }
+
+    public JPanel getRootPanel() {
+        return rootPanel;
+    }
+
+    public void onEmbeddedShown() {
+        SwingUtilities.invokeLater(() -> {
+            splitPane.setDividerLocation(0.50);
+            canvas2D.fitViewToDoor();
+            if (autoPlayOnOpen && !isPlaying) {
+                startPlayback();
             }
         });
+    }
+
+    public void selectTarget(Furniture furn, Opening door) {
+        boolean changed = false;
+        suppressComboEvent = true;
+        if (furn != null) {
+            int fi = furnitures.indexOf(furn);
+            if (fi >= 0 && furnitureCombo.getSelectedIndex() != fi) {
+                furnitureCombo.setSelectedIndex(fi);
+                changed = true;
+            }
+        }
+        if (door != null) {
+            int di = doors.indexOf(door);
+            if (di >= 0 && doorCombo.getSelectedIndex() != di) {
+                doorCombo.setSelectedIndex(di);
+                changed = true;
+            }
+        }
+        suppressComboEvent = false;
+        if (changed) {
+            recomputeSimulation(true, false);
+        }
     }
 
     private void populateSelectors(Furniture initFurn, Opening initDoor) {
@@ -212,6 +275,10 @@ public class PassageSimulationDialog extends JDialog {
         JButton summaryTableBtn = createStyledButton("전체 가구 판정표", new Color(0x23, 0x5c, 0x3b), Color.WHITE, 12, true);
         summaryTableBtn.addActionListener(e -> {
             stopPlayback();
+            if (embedded && onSwitchToTable != null) {
+                onSwitchToTable.run();
+                return;
+            }
             DoorPassageCheckDialog tableDlg = new DoorPassageCheckDialog(
                     ownerFrame, plan, furnitures, doors, getSelectedFurniture(), getSelectedDoor());
             tableDlg.setVisible(true);
@@ -220,8 +287,10 @@ public class PassageSimulationDialog extends JDialog {
         viewBtns.add(splitBtn);
         viewBtns.add(only2DBtn);
         viewBtns.add(only3DBtn);
-        viewBtns.add(Box.createHorizontalStrut(8));
-        viewBtns.add(summaryTableBtn);
+        if (!embedded) {
+            viewBtns.add(Box.createHorizontalStrut(8));
+            viewBtns.add(summaryTableBtn);
+        }
 
         row1.add(titleBox, BorderLayout.WEST);
         row1.add(viewBtns, BorderLayout.EAST);
@@ -350,10 +419,14 @@ public class PassageSimulationDialog extends JDialog {
         livePhaseLabel.setHorizontalAlignment(SwingConstants.CENTER);
 
         JButton closeBtn = createStyledButton("닫기", new Color(0x38, 0x42, 0x50), TEXT_LIGHT, 12, false);
-        closeBtn.setPreferredSize(new Dimension(82, 32));
+        closeBtn.setPreferredSize(new Dimension(86, 32));
         closeBtn.addActionListener(e -> {
             stopPlayback();
-            dispose();
+            if (embedded) {
+                if (onBackToEditor != null) onBackToEditor.run();
+            } else {
+                dispose();
+            }
         });
 
         controlsRow.add(leftControls, BorderLayout.WEST);

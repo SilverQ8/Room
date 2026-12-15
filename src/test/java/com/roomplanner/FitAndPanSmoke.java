@@ -179,16 +179,46 @@ public class FitAndPanSmoke {
         List<String> labels = new ArrayList<>();
         List<JToolBar> bars = new ArrayList<>();
         on(() -> collect(frame.getContentPane(), labels, bars));
-        for (String want : new String[]{"평면도 이미지 인식", "건축물대장 면적으로 크기 맞추기", "문 통과 판정표", "[시뮬레이션] 문 통과 반입",
-                "가구 조립/만들기", "[IKEA] 가구 추천 검색", "저장", "불러오기"}) {
-            check("도구 모음: '" + want + "' 버튼이 있음", labels.contains(want));
+        for (String want : new String[]{"파일", "설계 도구", "편집 · 화면", "평면도 · 면적", "가구 제작 · 추천", "문 통과 검사",
+                "평면도 이미지 인식", "건축물대장 면적으로 크기 맞추기",
+                "가구 조립/만들기", "[IKEA] 가구 추천 검색", "저장", "불러오기", "실행 취소", "전체 보기"}) {
+            check("도구 모음: '" + want + "' 항목이 있음", labels.contains(want));
         }
-        check("도구 모음: 3줄", bars.size() == 3);
+        check("카탈로그 하단 중복 버튼 제거됨", !labels.contains("부품으로 가구 만들기") && !labels.contains("[IKEA] 실시간 가구 추천"));
+        check("상단 기능별 리본 탭: 5개 (+ 문 통과 검사 창 실행 버튼)", bars.size() == 5 && frame.getRibbonTabCount() == 5);
         int width = frame.getContentPane().getWidth();
         for (int i = 0; i < bars.size(); i++) {
             int need = bars.get(i).getPreferredSize().width;
-            check("도구 모음 " + (i + 1) + "번째 줄이 창 너비 안에 들어감 (" + need + " ≤ " + width + ")", need <= width);
+            check("리본 탭 " + (i + 1) + "번째 도구 줄이 창 너비 안에 들어감 (" + need + " ≤ " + width + ")", need <= width);
         }
+
+        // 통합 문 통과 검사 창 하나에서 판정표 ↔ 시뮬레이션 토글 동작 확인
+        Plan sample = com.roomplanner.model.SamplePlan.create();
+        List<Opening> sampleDoors = sample.getOpenings().stream().filter(o -> o.type() == Opening.Type.DOOR).toList();
+        com.roomplanner.ui.DoorPassageDialog[] pDlg = new com.roomplanner.ui.DoorPassageDialog[1];
+        on(() -> {
+            pDlg[0] = new com.roomplanner.ui.DoorPassageDialog(
+                    frame, sample, sample.getFurniture(), sampleDoors,
+                    sample.getFurniture().get(0), sampleDoors.get(0), false);
+            pDlg[0].setModalityType(Dialog.ModalityType.MODELESS);
+            pDlg[0].setVisible(true);
+        });
+        List<String> dlgLabels = new ArrayList<>();
+        on(() -> collect(pDlg[0].getContentPane(), dlgLabels, new ArrayList<>()));
+        check("통합 문 통과 검사 창: 판정표/시뮬레이션 토글 버튼이 한 창에 있음",
+                dlgLabels.contains("문 통과 판정표") && dlgLabels.contains("반입 시뮬레이션 (2D + 3D)"));
+        check("통합 문 통과 검사 창: 기본은 판정표 모드", !pDlg[0].isSimulationMode());
+        on(pDlg[0]::showSimulationMode);
+        check("통합 문 통과 검사 창: 시뮬레이션 모드로 토글됨", pDlg[0].isSimulationMode());
+        on(pDlg[0]::showTableMode);
+        check("통합 문 통과 검사 창: 다시 판정표 모드로 토글됨", !pDlg[0].isSimulationMode());
+        on(pDlg[0]::dispose);
+
+        for (int i = 0; i < frame.getRibbonTabCount(); i++) {
+            int idx = i;
+            on(() -> frame.selectRibbonTab(idx));
+        }
+        on(() -> frame.selectRibbonTab(1));
         captureWindow(frame, out.resolve("fit-1-mainframe.png"));
     }
 
