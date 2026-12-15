@@ -458,6 +458,21 @@ public class ModelCheck {
         String xxe = "<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY x SYSTEM \"file:///C:/Windows/win.ini\">]><response><header><resultCode>00</resultCode></header><body><items><item><bldNm>&x;</bldNm></item></items></body></response>";
         check("건축HUB: DOCTYPE(외부 엔티티)이 든 응답은 거부", apiError(new com.roomplanner.service.BuildingRegistryClient(testKey, url -> xxe), lot, "해석하지 못했습니다", testKey));
 
+        // 문 통과 검사: 여유 폭 기준 3단계 판정 (통과 가능 / 여유 좁음 / 통과 불가)
+        var checker = new com.roomplanner.service.DoorPassageChecker();
+        Opening testDoor = new Opening(Opening.Type.DOOR, new Wall(new Point2D(0, 0), new Point2D(3000, 0), 150, 2400), 500, 900, 0, 2100);
+        Furniture wideOk = new Furniture(Furniture.Type.DESK, 0, 0);
+        wideOk.setWidth(1200); wideOk.setDepth(600); wideOk.setHeight(750);   // 900 - 600 = 300mm >= 50mm
+        Furniture narrowWarn = new Furniture(Furniture.Type.SOFA, 0, 0);
+        narrowWarn.setWidth(1800); narrowWarn.setDepth(870); narrowWarn.setHeight(800);   // 900 - 870 = 30mm < 50mm (눕혀도 800 -> 100mm? 아님 눕히기 전 기본 자세가 먼저 통과!)
+        // 눕혀도 좁은 경우 검증 (높이도 880으로 설정)
+        narrowWarn.setHeight(880);   // 900 - 870 = 30mm < 50mm
+        Furniture tooBig = new Furniture(Furniture.Type.BED, 0, 0);
+        tooBig.setWidth(2000); tooBig.setDepth(1800); tooBig.setHeight(1500);
+        check("문 통과 판정: 여유 30cm → PASS", checker.check(wideOk, testDoor).status() == com.roomplanner.service.DoorPassageChecker.Status.PASS);
+        check("문 통과 판정: 여유 3cm(<5cm) → WARN", checker.check(narrowWarn, testDoor).status() == com.roomplanner.service.DoorPassageChecker.Status.WARN);
+        check("문 통과 판정: 단면 초과 → FAIL", checker.check(tooBig, testDoor).status() == com.roomplanner.service.DoorPassageChecker.Status.FAIL);
+
         System.out.println(failures == 0 ? "\n모든 검사 통과" : "\n실패 " + failures + "건");
         System.exit(failures == 0 ? 0 : 1);
     }

@@ -387,15 +387,19 @@ public class DoorPassageCheckDialog extends JDialog {
         RouteResult r = checker.checkRoute(plan, f);
         List<PoseResult> rows = new ArrayList<>();
         Opening focus = null;
+        Opening warnFocus = null;
         for (int i = 0; i < r.doors().size(); i++) {
             Opening o = r.doors().get(i);
             CheckResult c = r.perDoor().get(i);
             if (focus == null && c.status() == Status.FAIL) focus = o;
+            if (warnFocus == null && c.status() == Status.WARN) warnFocus = o;
             int number = doors.indexOf(o) + 1;
+            double marginMm = c.status() == Status.WARN ? 0 : DoorPassageChecker.NARROW_MARGIN_MM;
             rows.add(new PoseResult(
                     String.format("%d번째 문 (문 #%d, 폭 %.0f × 높이 %.0f cm)", i + 1, number, o.width() / 10.0, o.height() / 10.0),
-                    c.status() == Status.PASS, o.width(), o.height(), 0, 0, c.summary()));
+                    c.status() != Status.FAIL, o.width(), o.height(), marginMm, 0, c.summary()));
         }
+        if (focus == null) focus = warnFocus;
         if (focus == null && !r.doors().isEmpty()) focus = r.doors().get(r.doors().size() - 1);
         return new CheckResult(f, focus, r.status(), r.summary(), r.recommendation(), rows);
     }
@@ -419,9 +423,10 @@ public class DoorPassageCheckDialog extends JDialog {
             ));
             row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
 
-            JLabel statusIcon = new JLabel(pose.pass() ? "PASS" : "FAIL");
+            boolean narrowWarn = pose.pass() && pose.marginWidthMm() < DoorPassageChecker.NARROW_MARGIN_MM;
+            JLabel statusIcon = new JLabel(!pose.pass() ? "FAIL" : narrowWarn ? "WARN" : "PASS");
             statusIcon.setFont(new Font("Malgun Gothic", Font.BOLD, 11));
-            statusIcon.setForeground(pose.pass() ? COLOR_PASS : COLOR_FAIL);
+            statusIcon.setForeground(!pose.pass() ? COLOR_FAIL : narrowWarn ? COLOR_WARN : COLOR_PASS);
             statusIcon.setPreferredSize(new Dimension(42, 20));
 
             JLabel nameLbl = new JLabel(pose.poseName());
@@ -450,6 +455,7 @@ public class DoorPassageCheckDialog extends JDialog {
     private Color colorForStatus(Status st) {
         return switch (st) {
             case PASS -> COLOR_PASS;
+            case WARN -> COLOR_WARN;
             case FAIL -> COLOR_FAIL;
         };
     }
@@ -457,6 +463,7 @@ public class DoorPassageCheckDialog extends JDialog {
     private String badgeText(Status st) {
         return switch (st) {
             case PASS -> "통과 가능";
+            case WARN -> "여유 좁음";
             case FAIL -> "통과 불가";
         };
     }

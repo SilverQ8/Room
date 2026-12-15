@@ -915,11 +915,13 @@ public class PassageMotionPlanner {
         }
 
         long elapsed = Math.max(1L, System.currentTimeMillis() - startTimestamp);
+        boolean narrowWarn = minClearanceOverall < DoorPassageChecker.NARROW_MARGIN_MM * 0.5;
+        String prefix = narrowWarn ? "여유 좁음" : "통과 가능";
         String headline = (rotAccum > 12.0)
-                ? String.format("통과 가능 — 코너 회전 경로 탐색 성공 (최소 간격 %.1f cm, 누적 회전 %.0f°)",
-                minClearanceOverall / 10.0, rotAccum)
-                : String.format("통과 가능 — 직진 안전 통과 (최소 여유 간격 %.1f cm)",
-                minClearanceOverall / 10.0);
+                ? String.format("%s — 코너 회전 경로 탐색 성공 (최소 간격 %.1f cm, 누적 회전 %.0f°)",
+                prefix, minClearanceOverall / 10.0, rotAccum)
+                : String.format("%s — %s (최소 여유 간격 %.1f cm)",
+                prefix, narrowWarn ? "직진 통과 주의" : "직진 안전 통과", minClearanceOverall / 10.0);
 
         String detail = (rotAccum > 12.0)
                 ? String.format("%s | 문 앞 공간 제약으로 직진이 불가하여 문틀 모서리를 축으로 %.0f° 회전하며 통과합니다.",

@@ -14,6 +14,7 @@ import com.roomplanner.service.PassageMotionPlanner.SimulationResult;
 import javafx.application.Platform;
 import javafx.embed.swing.JFXPanel;
 import javafx.embed.swing.SwingFXUtils;
+import javafx.geometry.Point3D;
 import javafx.scene.AmbientLight;
 import javafx.scene.Group;
 import javafx.scene.PerspectiveCamera;
@@ -47,13 +48,27 @@ import java.util.concurrent.TimeUnit;
  */
 public class Passage3DViewer extends JFXPanel {
 
+    /** 가구 앞·뒤에서 잡고 운반하는 작업자 1명의 2D 평면 위치·방향·양손 파지점 정보. */
+    public record MoverPose(
+            Point2D bodyCenter,
+            Point2D faceDir,
+            Point2D leftHand,
+            Point2D rightHand,
+            double gripHalfSpanMm,
+            boolean isLead
+    ) {}
+
     private Group world;
     private Group staticGroup;
     private Group trailGroup;
     private Group furnitureActor;
+    private Group moversGroup;
     private Group contactMarkersGroup;
     private Group transparentGroup;
     private Box collisionAuraBox;
+    private Mover3D leadMover3D;
+    private Mover3D rearMover3D;
+    private boolean showMovers = true;
 
     private final Rotate actorYaw = new Rotate(0, Rotate.Y_AXIS);
     private final Rotate actorPitchX = new Rotate(0, Rotate.X_AXIS);
@@ -114,9 +129,10 @@ public class Passage3DViewer extends JFXPanel {
         staticGroup = new Group();
         trailGroup = new Group();
         furnitureActor = new Group();
+        moversGroup = new Group();
         contactMarkersGroup = new Group();
         transparentGroup = new Group();
-        world.getChildren().addAll(staticGroup, trailGroup, furnitureActor, contactMarkersGroup, transparentGroup);
+        world.getChildren().addAll(staticGroup, trailGroup, furnitureActor, moversGroup, contactMarkersGroup, transparentGroup);
 
         camera = new PerspectiveCamera(true);
         camera.setNearClip(15);
@@ -171,6 +187,19 @@ public class Passage3DViewer extends JFXPanel {
 
     public boolean isXrayWalls() {
         return xrayWalls;
+    }
+
+    public void setShowMovers(boolean show) {
+        this.showMovers = show;
+        Platform.runLater(() -> {
+            if (moversGroup != null) {
+                moversGroup.setVisible(show);
+            }
+        });
+    }
+
+    public boolean isShowMovers() {
+        return showMovers;
     }
 
     /** 시점 프리셋: 0 = 기본 입체 시점, 1 = 상단 조감도, 2 = 문 정면 눈높이 */
@@ -244,6 +273,7 @@ public class Passage3DViewer extends JFXPanel {
         staticGroup.getChildren().clear();
         trailGroup.getChildren().clear();
         furnitureActor.getChildren().clear();
+        moversGroup.getChildren().clear();
         contactMarkersGroup.getChildren().clear();
         transparentGroup.getChildren().clear();
         wallBoxes.clear();
@@ -276,8 +306,9 @@ public class Passage3DViewer extends JFXPanel {
         // 4. 이동 궤적 리본/마커 (바닥 바로 위 Y = -4)
         buildFloorTrail(cachedResult);
 
-        // 5. 대상 가구 3D 액터 (실제 가구 3D 모델 + 운반 자세 회전)
+        // 5. 대상 가구 3D 액터 (실제 가구 3D 모델 + 운반 자세 회전) 및 앞뒤 운반 작업자
         buildFurnitureActor(cachedFurniture, cachedResult.posture());
+        buildMovers3D(cachedResult);
 
         // 6. 문틀 하이라이트 프레임 (좌/우 기둥 + 상단 인방: 항상 불투명 황금빛으로 명확히 표시)
         addHighlightedDoorFrame(cachedDoor);
@@ -353,6 +384,16 @@ public class Passage3DViewer extends JFXPanel {
         actorYaw.setAngle(frame.rotationDeg());
         actorPitchX.setAngle(posture.pitchXDeg());
         actorRollZ.setAngle(posture.rollZDeg());
+
+        // 앞뒤 운반 작업자 위치·방향·보행 다리 스윙 갱신
+        if (leadMover3D != null && rearMover3D != null && cachedResult != null) {
+            List<MoverPose> poses = computeMoverPoses(cachedResult, frame);
+            double walkSwingDeg = frame.blockedHere() ? 0.0 : Math.sin(frame.progress() * Math.PI * 10.0) * 20.0;
+            for (MoverPose mp : poses) {
+                Mover3D actor = mp.isLead() ? leadMover3D : rearMover3D;
+                actor.updatePose(mp.bodyCenter(), mp.faceDir(), mp.isLead() ? walkSwingDeg : -walkSwingDeg);
+            }
+        }
 
         if (collisionAuraBox != null) {
             collisionAuraBox.setVisible(frame.blockedHere());
@@ -594,6 +635,229 @@ public class Passage3DViewer extends JFXPanel {
         b.setTranslateZ(z);
         b.setMaterial(m);
         g.getChildren().add(b);
+    }
+
+    /**
+     * 시뮬레이션 현재 프레임에서 가구의 진행 방향 앞·뒤 양 끝을 잡고 있는 2인 운반 작업자 좌표를 계산한다.
+     * (2D 캔버스와 3D 뷰어가 완전히 동일한 물리 좌표를 공유하도록 static 제공)
+     */
+    public static List<MoverPose> computeMoverPoses(SimulationResult result, SimFrame frame) {
+        if (result == null || frame == null || frame.corners().size() < 4 || result.frames().isEmpty()) {
+            return List.of();
+        }
+        ResolvedPosture posture = result.posture();
+        double effW = posture.effW();
+        double effD = posture.effD();
+
+        SimFrame f0 = result.frames().get(0);
+        SimFrame fLast = result.frames().get(result.frames().size() - 1);
+        double tx = fLast.center().x() - f0.center().x();
+        double ty = fLast.center().y() - f0.center().y();
+        if (Math.hypot(tx, ty) < 10.0) {
+            tx = result.inwardNormal().x();
+            ty = result.inwardNormal().y();
+        }
+
+        // 긴 수평 축 양 끝을 잡는 것을 기본으로 하되, 정사각형에 가까우면 초기 진행 방향과 나란한 축을 선택
+        boolean holdAlongW;
+        if (Math.abs(effW - effD) > 40.0) {
+            holdAlongW = effW >= effD;
+        } else {
+            List<Point2D> c0 = f0.corners();
+            Point2D wMid0 = mid(c0.get(1), c0.get(2));
+            Point2D dMid0 = mid(c0.get(2), c0.get(3));
+            double dotW = Math.abs((wMid0.x() - f0.center().x()) * tx + (wMid0.y() - f0.center().y()) * ty);
+            double dotD = Math.abs((dMid0.x() - f0.center().x()) * tx + (dMid0.y() - f0.center().y()) * ty);
+            holdAlongW = dotW >= dotD;
+        }
+
+        // 0번 프레임 기준으로 어느 쪽 끝이 선두(앞사람)인지 고정 (회전 중 앞·뒤 사람이 뒤바뀌지 않도록)
+        List<Point2D> c0 = f0.corners();
+        Point2D endA0 = holdAlongW ? mid(c0.get(1), c0.get(2)) : mid(c0.get(2), c0.get(3));
+        boolean aIsLead = ((endA0.x() - f0.center().x()) * tx + (endA0.y() - f0.center().y()) * ty) >= 0.0;
+
+        List<Point2D> c = frame.corners();
+        Point2D endA = holdAlongW ? mid(c.get(1), c.get(2)) : mid(c.get(2), c.get(3));
+        Point2D endB = holdAlongW ? mid(c.get(3), c.get(0)) : mid(c.get(0), c.get(1));
+        double edgeSpan = holdAlongW ? effD : effW;
+        double halfGrip = Math.min(185.0, Math.max(85.0, edgeSpan * 0.34));
+
+        MoverPose poseA = buildSingleMoverPose(frame.center(), endA, halfGrip, aIsLead);
+        MoverPose poseB = buildSingleMoverPose(frame.center(), endB, halfGrip, !aIsLead);
+        return aIsLead ? List.of(poseA, poseB) : List.of(poseB, poseA);
+    }
+
+    private static MoverPose buildSingleMoverPose(Point2D furnCenter, Point2D edgeMid, double halfGrip, boolean isLead) {
+        double ox = edgeMid.x() - furnCenter.x();
+        double oy = edgeMid.y() - furnCenter.y();
+        double len = Math.max(1e-6, Math.hypot(ox, oy));
+        ox /= len;
+        oy /= len;
+
+        double standGap = 275.0; // 가구 끝면에서 사람 몸통 중심까지 거리(mm)
+        Point2D body = new Point2D(edgeMid.x() + ox * standGap, edgeMid.y() + oy * standGap);
+        Point2D faceDir = new Point2D(-ox, -oy); // 항상 가구 쪽을 바라보며 파지
+        // 사람 기준 좌/우 수직 벡터
+        double rx = -faceDir.y();
+        double ry = faceDir.x();
+        Point2D leftHand = new Point2D(edgeMid.x() - rx * halfGrip, edgeMid.y() - ry * halfGrip);
+        Point2D rightHand = new Point2D(edgeMid.x() + rx * halfGrip, edgeMid.y() + ry * halfGrip);
+        return new MoverPose(body, faceDir, leftHand, rightHand, halfGrip, isLead);
+    }
+
+    private static Point2D mid(Point2D a, Point2D b) {
+        return new Point2D((a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5);
+    }
+
+    private void buildMovers3D(SimulationResult result) {
+        moversGroup.getChildren().clear();
+        moversGroup.setVisible(showMovers);
+        if (result.frames().isEmpty()) return;
+
+        List<MoverPose> initPoses = computeMoverPoses(result, result.frames().get(0));
+        double halfGrip = initPoses.isEmpty() ? 140.0 : initPoses.get(0).gripHalfSpanMm();
+        double effH = result.posture().effH();
+        double gripH = Math.max(660.0, Math.min(1150.0, Math.min(effH - 50.0, Math.max(740.0, effH * 0.68))));
+
+        // 선두 작업자(파란 작업복 + 노란 안전모), 후미 작업자(초록 작업복 + 하늘색 안전모)
+        leadMover3D = new Mover3D(Color.web("#2f81f7"), Color.web("#f0b429"), gripH, halfGrip);
+        rearMover3D = new Mover3D(Color.web("#2ea043"), Color.web("#58a6ff"), gripH, halfGrip);
+        moversGroup.getChildren().addAll(leadMover3D.root, rearMover3D.root);
+    }
+
+    /**
+     * 가구를 양손으로 잡고 옮기는 3D 운반 작업자 모델 (로컬 +X 방향이 정면/가구 방향, 바닥 Y=0, 위쪽 -Y).
+     */
+    private static final class Mover3D {
+        final Group root = new Group();
+        private final Rotate yawRot = new Rotate(0, Rotate.Y_AXIS);
+        private final Rotate leftLegRot = new Rotate(0, Rotate.Z_AXIS);
+        private final Rotate rightLegRot = new Rotate(0, Rotate.Z_AXIS);
+
+        Mover3D(Color shirtColor, Color helmetColor, double gripHeightMm, double halfGripSpanMm) {
+            PhongMaterial skinMat = material(Color.web("#f2c5a0"), 0.18);
+            PhongMaterial shirtMat = material(shirtColor, 0.25);
+            PhongMaterial pantsMat = material(Color.web("#263040"), 0.15);
+            PhongMaterial shoeMat = material(Color.web("#161b22"), 0.3);
+            PhongMaterial helmetMat = material(helmetColor, 0.45);
+
+            root.getTransforms().add(yawRot);
+
+            // 1. 머리 & 안전모 (바라보는 +X 쪽으로 챙이 나와 방향 식별이 명확함)
+            Sphere head = new Sphere(100);
+            head.setMaterial(skinMat);
+            head.setTranslateY(-1575);
+
+            Sphere helmetDome = new Sphere(108);
+            helmetDome.setMaterial(helmetMat);
+            helmetDome.setScaleY(0.68);
+            helmetDome.setTranslateY(-1618);
+
+            Box helmetVisor = new Box(145, 22, 175);
+            helmetVisor.setMaterial(helmetMat);
+            helmetVisor.setTranslateX(52);
+            helmetVisor.setTranslateY(-1590);
+
+            Cylinder neck = new Cylinder(38, 70);
+            neck.setMaterial(skinMat);
+            neck.setTranslateY(-1460);
+
+            // 2. 상체 (가구를 들어 올리는 자세로 살짝 앞쪽 +4° 숙임)
+            Group torso = new Group();
+            addBox(torso, 200, 480, 350, 0, -1195, 0, shirtMat);
+            torso.getTransforms().add(new Rotate(-4, 0, -955, 0, Rotate.Z_AXIS));
+
+            // 골반
+            addBox(root, 190, 130, 325, 0, -900, 0, pantsMat);
+
+            // 3. 좌/우 다리 (고관절 Y = -835 기준 보행 스윙)
+            Group leftLeg = buildLeg(pantsMat, shoeMat);
+            leftLeg.setTranslateY(-835);
+            leftLeg.setTranslateZ(-92);
+            leftLeg.getTransforms().add(leftLegRot);
+
+            Group rightLeg = buildLeg(pantsMat, shoeMat);
+            rightLeg.setTranslateY(-835);
+            rightLeg.setTranslateZ(+92);
+            rightLeg.getTransforms().add(rightLegRot);
+
+            // 4. 좌/우 팔 (어깨에서 팔꿈치를 거쳐 가구 끝면 파지 위치까지 연결)
+            Group arms = new Group();
+            for (int side : new int[]{-1, 1}) {
+                Point3D shoulder = new Point3D(18, -1385, side * 200);
+                Point3D hand = new Point3D(258, -gripHeightMm, side * halfGripSpanMm);
+                Point3D elbow = new Point3D(
+                        118,
+                        (-1385 - gripHeightMm) * 0.5 + 85,
+                        side * (200 * 0.62 + halfGripSpanMm * 0.38 + 26)
+                );
+
+                arms.getChildren().add(buildLimbCylinder(shoulder, elbow, 42, shirtMat));
+                Sphere elbowJoint = new Sphere(39);
+                elbowJoint.setMaterial(shirtMat);
+                elbowJoint.setTranslateX(elbow.getX());
+                elbowJoint.setTranslateY(elbow.getY());
+                elbowJoint.setTranslateZ(elbow.getZ());
+                arms.getChildren().add(elbowJoint);
+
+                arms.getChildren().add(buildLimbCylinder(elbow, hand, 35, skinMat));
+                Sphere handSphere = new Sphere(42);
+                handSphere.setMaterial(skinMat);
+                handSphere.setTranslateX(hand.getX());
+                handSphere.setTranslateY(hand.getY());
+                handSphere.setTranslateZ(hand.getZ());
+                arms.getChildren().add(handSphere);
+            }
+
+            root.getChildren().addAll(head, helmetDome, helmetVisor, neck, torso, leftLeg, rightLeg, arms);
+        }
+
+        private static Group buildLeg(PhongMaterial pantsMat, PhongMaterial shoeMat) {
+            Group leg = new Group();
+            Cylinder shaft = new Cylinder(58, 770);
+            shaft.setMaterial(pantsMat);
+            shaft.setTranslateY(385);
+
+            Box shoe = new Box(210, 72, 116);
+            shoe.setMaterial(shoeMat);
+            shoe.setTranslateX(38);
+            shoe.setTranslateY(799);
+
+            leg.getChildren().addAll(shaft, shoe);
+            return leg;
+        }
+
+        private static Cylinder buildLimbCylinder(Point3D a, Point3D b, double radius, PhongMaterial mat) {
+            Point3D diff = b.subtract(a);
+            double len = Math.max(1.0, diff.magnitude());
+            Cylinder cyl = new Cylinder(radius, len);
+            cyl.setMaterial(mat);
+            Point3D midPt = a.midpoint(b);
+            cyl.setTranslateX(midPt.getX());
+            cyl.setTranslateY(midPt.getY());
+            cyl.setTranslateZ(midPt.getZ());
+
+            // 기본 Cylinder 축 (0, 1, 0)을 diff/len 방향으로 회전: 외적 (0,1,0) x (vx,vy,vz) = (vz, 0, -vx)
+            double vx = diff.getX() / len;
+            double vy = Math.max(-1.0, Math.min(1.0, diff.getY() / len));
+            double vz = diff.getZ() / len;
+            Point3D axis = new Point3D(vz, 0, -vx);
+            if (axis.magnitude() > 1e-5) {
+                cyl.setRotationAxis(axis);
+                cyl.setRotate(Math.toDegrees(Math.acos(vy)));
+            }
+            return cyl;
+        }
+
+        void updatePose(Point2D worldPos, Point2D faceDir, double legSwingDeg) {
+            root.setTranslateX(worldPos.x());
+            root.setTranslateY(0);
+            root.setTranslateZ(-worldPos.y());
+            // JavaFX (X = x, Z = -y)에서 로컬 +X가 (faceDir.x, -faceDir.y)를 향하도록 Y축 회전
+            yawRot.setAngle(Math.toDegrees(Math.atan2(faceDir.y(), faceDir.x())));
+            leftLegRot.setAngle(legSwingDeg);
+            rightLegRot.setAngle(-legSwingDeg);
+        }
     }
 
     private static PhongMaterial material(Color c, double spec) {

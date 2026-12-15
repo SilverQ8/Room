@@ -16,8 +16,12 @@ import java.util.List;
  */
 public class DoorPassageChecker {
 
+    /** 이 값(50mm = 5.0cm) 미만으로 폭 여유가 남으면 통과는 가능하지만 '여유 좁음(주의)'으로 판정한다. */
+    public static final double NARROW_MARGIN_MM = 50.0;
+
     public enum Status {
         PASS("통과 가능"),
+        WARN("여유 좁음"),
         FAIL("통과 불가");
 
         public final String label;
@@ -140,33 +144,49 @@ public class DoorPassageChecker {
             ));
         }
 
-        // 최종 종합 판정 (통과 가능 / 통과 불가 2단계)
+        // 최종 종합 판정 (통과 가능 / 여유 좁음 / 통과 불가 3단계)
         Status status;
         String summary;
         String recommendation;
 
         if (normalPass) {
-            status = Status.PASS;
-            summary = String.format("통과 가능 (폭 여유 %.1f cm)", (dw - normalMinHoriz) / 10.0);
-            recommendation = "가구를 세우거나 눕히지 않고 반듯하게 들고 통과할 수 있습니다.";
+            double marginW = dw - normalMinHoriz;
+            boolean narrow = marginW < NARROW_MARGIN_MM;
+            status = narrow ? Status.WARN : Status.PASS;
+            summary = String.format("%s (폭 여유 %.1f cm)", narrow ? "여유 좁음" : "통과 가능", marginW / 10.0);
+            recommendation = narrow
+                    ? String.format("서서 통과할 수 있지만 좌우 여유가 %.1f cm로 좁아 문틀 긁힘에 주의가 필요합니다.", marginW / 10.0)
+                    : "가구를 세우거나 눕히지 않고 반듯하게 들고 통과할 수 있습니다.";
         } else if (liePass) {
-            status = Status.PASS;
-            summary = String.format("통과 가능 (옆으로 눕혀서 폭 여유 %.1f cm)", (dw - lieSecW) / 10.0);
-            recommendation = String.format("옆으로 눕히면(%.0f cm) 문(%.0f cm)을 여유 있게 통과할 수 있습니다.",
-                    lieSecW / 10.0, dw / 10.0);
+            double marginW = dw - lieSecW;
+            boolean narrow = marginW < NARROW_MARGIN_MM;
+            status = narrow ? Status.WARN : Status.PASS;
+            summary = String.format("%s (옆으로 눕혀서 폭 여유 %.1f cm)", narrow ? "여유 좁음" : "통과 가능", marginW / 10.0);
+            recommendation = narrow
+                    ? String.format("옆으로 눕히면 통과하지만 폭 여유가 %.1f cm로 좁아 보양 후 운반하는 것이 좋습니다.", marginW / 10.0)
+                    : String.format("옆으로 눕히면(%.0f cm) 문(%.0f cm)을 여유 있게 통과할 수 있습니다.", lieSecW / 10.0, dw / 10.0);
         } else if (bestOrthoPass) {
-            status = Status.PASS;
-            summary = String.format("통과 가능 (방향 회전 시 폭 여유 %.1f cm)", (dw - bestSecW) / 10.0);
-            recommendation = String.format("가구의 얇은 단면(%.0f×%.0f cm)을 문 방향에 맞추면 통과 가능합니다.",
-                    bestSecW / 10.0, bestSecH / 10.0);
+            double marginW = dw - bestSecW;
+            boolean narrow = marginW < NARROW_MARGIN_MM;
+            status = narrow ? Status.WARN : Status.PASS;
+            summary = String.format("%s (방향 회전 시 폭 여유 %.1f cm)", narrow ? "여유 좁음" : "통과 가능", marginW / 10.0);
+            recommendation = narrow
+                    ? String.format("가구의 얇은 단면(%.0f×%.0f cm)을 맞추면 통과하나 여유 폭이 %.1f cm로 좁습니다.",
+                            bestSecW / 10.0, bestSecH / 10.0, marginW / 10.0)
+                    : String.format("가구의 얇은 단면(%.0f×%.0f cm)을 문 방향에 맞추면 통과 가능합니다.",
+                            bestSecW / 10.0, bestSecH / 10.0);
         } else if (verticalPass) {
-            status = Status.PASS;
-            summary = String.format("통과 가능 (세워서 폭 여유 %.1f cm)", (dw - vertW) / 10.0);
-            recommendation = "가구를 세워서 이동하면 문을 통과할 수 있습니다.";
+            double marginW = dw - vertW;
+            boolean narrow = marginW < NARROW_MARGIN_MM;
+            status = narrow ? Status.WARN : Status.PASS;
+            summary = String.format("%s (세워서 폭 여유 %.1f cm)", narrow ? "여유 좁음" : "통과 가능", marginW / 10.0);
+            recommendation = narrow
+                    ? String.format("가구를 세워 통과할 수 있으나 좌우 여유가 %.1f cm로 좁습니다.", marginW / 10.0)
+                    : "가구를 세워서 이동하면 문을 통과할 수 있습니다.";
         } else if (diagAngle != null) {
-            status = Status.PASS;
-            summary = String.format("통과 가능 (대각선 %d° 기울여 통과)", diagAngle);
-            recommendation = String.format("문틀 대각선 공간을 활용해 약 %d° 기울여 넣을 수 있습니다.", diagAngle);
+            status = Status.WARN;
+            summary = String.format("여유 좁음 (대각선 %d° 기울여 통과)", diagAngle);
+            recommendation = String.format("문틀 대각선 공간을 활용해 약 %d° 기울여 넣을 수 있으나 여유가 매우 좁습니다.", diagAngle);
         } else {
             status = Status.FAIL;
             summary = String.format("통과 불가 (최소 단면 %.0f×%.0f cm > 문 %.0f×%.0f cm)",
@@ -225,8 +245,13 @@ public class DoorPassageChecker {
         double bestScore = Double.MAX_VALUE;
         for (List<Opening> route : routes) {
             int fails = 0;
-            for (Opening o : route) if (check(f, o).status() == Status.FAIL) fails++;
-            double score = fails * 1000 + route.size();
+            int warns = 0;
+            for (Opening o : route) {
+                Status st = check(f, o).status();
+                if (st == Status.FAIL) fails++;
+                else if (st == Status.WARN) warns++;
+            }
+            double score = fails * 1000 + warns * 10 + route.size();
             if (score < bestScore) { bestScore = score; best = route; }
         }
         return buildRoute(f, best, null);
@@ -234,6 +259,7 @@ public class DoorPassageChecker {
 
     private List<Opening> bestOf(Furniture f, List<Opening> candidates) {
         for (Opening o : candidates) if (check(f, o).status() == Status.PASS) return List.of(o);
+        for (Opening o : candidates) if (check(f, o).status() == Status.WARN) return List.of(o);
         return candidates.isEmpty() ? List.of() : List.of(candidates.get(0));
     }
 
@@ -245,20 +271,27 @@ public class DoorPassageChecker {
         }
         List<CheckResult> per = new ArrayList<>();
         int firstFail = -1;
+        int firstWarn = -1;
         for (int i = 0; i < route.size(); i++) {
             CheckResult r = check(f, route.get(i));
             per.add(r);
             if (r.status() == Status.FAIL && firstFail < 0) firstFail = i;
+            if (r.status() == Status.WARN && firstWarn < 0) firstWarn = i;
         }
         String tail = note == null ? "" : " " + note;
-        if (firstFail < 0) {
-            return new RouteResult(f, route, per, Status.PASS,
-                    String.format("통과 가능 (경로의 문 %d개 모두 통과)", route.size()),
-                    "바깥에서 들여놓을 때 지나는 모든 문을 통과할 수 있습니다." + tail);
+        if (firstFail >= 0) {
+            return new RouteResult(f, route, per, Status.FAIL,
+                    String.format("통과 불가 (경로 %d번째 문에서 막힘)", firstFail + 1),
+                    per.get(firstFail).summary() + " — " + per.get(firstFail).recommendation() + tail);
         }
-        return new RouteResult(f, route, per, Status.FAIL,
-                String.format("통과 불가 (경로 %d번째 문에서 막힘)", firstFail + 1),
-                per.get(firstFail).summary() + " — " + per.get(firstFail).recommendation() + tail);
+        if (firstWarn >= 0) {
+            return new RouteResult(f, route, per, Status.WARN,
+                    String.format("여유 좁음 (경로 %d번째 문 여유 %.0fcm 미만)", firstWarn + 1, NARROW_MARGIN_MM / 10.0),
+                    per.get(firstWarn).summary() + " — " + per.get(firstWarn).recommendation() + tail);
+        }
+        return new RouteResult(f, route, per, Status.PASS,
+                String.format("통과 가능 (경로의 문 %d개 모두 통과)", route.size()),
+                "바깥에서 들여놓을 때 지나는 모든 문을 통과할 수 있습니다." + tail);
     }
 
     private void dfs(int at, int target, boolean[] seen, List<Opening> path,

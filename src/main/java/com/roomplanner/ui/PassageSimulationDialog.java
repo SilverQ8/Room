@@ -67,6 +67,7 @@ public class PassageSimulationDialog extends JDialog {
     private final JComboBox<CorridorPreset> corridorCombo = new JComboBox<>(CorridorPreset.values());
     private final JCheckBox includeOtherFurnCheck = new JCheckBox("다른 가구 장애물 포함", false);
     private final JCheckBox xrayWallsCheck = new JCheckBox("3D 벽 반투명 투시", true);
+    private final JCheckBox showMoversCheck = new JCheckBox("운반 작업자 표시", true);
     private boolean reverseDirection = false;
 
     private ViewLayout currentLayout = ViewLayout.SPLIT;
@@ -406,6 +407,12 @@ public class PassageSimulationDialog extends JDialog {
         styleCheckBox(xrayWallsCheck);
         xrayWallsCheck.addActionListener(e -> viewer3D.setXrayWalls(xrayWallsCheck.isSelected()));
 
+        styleCheckBox(showMoversCheck);
+        showMoversCheck.addActionListener(e -> {
+            viewer3D.setShowMovers(showMoversCheck.isSelected());
+            canvas2D.repaint();
+        });
+
         leftControls.add(playBtn);
         leftControls.add(resetBtn);
         leftControls.add(speedCombo);
@@ -413,6 +420,7 @@ public class PassageSimulationDialog extends JDialog {
         leftControls.add(camIsoBtn);
         leftControls.add(camEyeBtn);
         leftControls.add(xrayWallsCheck);
+        leftControls.add(showMoversCheck);
 
         livePhaseLabel.setFont(new Font("Malgun Gothic", Font.BOLD, 13));
         livePhaseLabel.setForeground(TEXT_LIGHT);
@@ -500,7 +508,8 @@ public class PassageSimulationDialog extends JDialog {
         if (frame.blockedHere()) {
             livePhaseLabel.setForeground(COLOR_FAIL);
         } else if (currentResult.passed() && frame.progress() >= 0.96) {
-            livePhaseLabel.setForeground(COLOR_PASS);
+            boolean narrowWarn = currentResult.minClearanceOverallMm() < com.roomplanner.service.DoorPassageChecker.NARROW_MARGIN_MM * 0.5;
+            livePhaseLabel.setForeground(narrowWarn ? COLOR_WARN : COLOR_PASS);
         } else if (frame.minClearanceMm() < 60.0) {
             livePhaseLabel.setForeground(COLOR_WARN);
         } else {
@@ -673,6 +682,9 @@ public class PassageSimulationDialog extends JDialog {
 
                 SimFrame active = currentResult.frames().get(currentFrameIdx);
                 drawActiveFurniture2D(g, active);
+                if (showMoversCheck.isSelected()) {
+                    drawMovers2D(g, active);
+                }
                 drawClearanceLaserOrContacts2D(g, active);
                 drawHudOverlay2D(g, active);
             } else {
@@ -939,6 +951,62 @@ public class PassageSimulationDialog extends JDialog {
             }
         }
 
+        private void drawMovers2D(Graphics2D g, SimFrame frame) {
+            List<Passage3DViewer.MoverPose> poses = Passage3DViewer.computeMoverPoses(currentResult, frame);
+            for (Passage3DViewer.MoverPose mp : poses) {
+                Color shirt = mp.isLead() ? new Color(0x2f, 0x81, 0xf7, 225) : new Color(0x2e, 0xa0, 0x43, 225);
+                Color helmet = mp.isLead() ? new Color(0xf0, 0xb4, 0x29) : new Color(0x58, 0xa6, 0xff);
+                Color skin = new Color(0xf2, 0xc5, 0xa0);
+
+                // 사람 기준 정면(fx, fy)과 우측(rx, ry) 단위 벡터
+                double fx = mp.faceDir().x(), fy = mp.faceDir().y();
+                double rx = -fy, ry = fx;
+                Point2D bc = mp.bodyCenter();
+
+                // 1) 어깨에서 가구 끝면 파지점까지 뻗은 양팔 + 손
+                Point2D leftShoulder = new Point2D(bc.x() - rx * 165 + fx * 25, bc.y() - ry * 165 + fy * 25);
+                Point2D rightShoulder = new Point2D(bc.x() + rx * 165 + fx * 25, bc.y() + ry * 165 + fy * 25);
+
+                float armStrokePx = (float) Math.max(3.0, 68.0 * scale);
+                g.setStroke(new BasicStroke(armStrokePx, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(shirt);
+                g.draw(new Line2D.Double(sx(leftShoulder.x()), sy(leftShoulder.y()),
+                        sx(mp.leftHand().x()), sy(mp.leftHand().y())));
+                g.draw(new Line2D.Double(sx(rightShoulder.x()), sy(rightShoulder.y()),
+                        sx(mp.rightHand().x()), sy(mp.rightHand().y())));
+
+                double handR = Math.max(2.8, 42.0 * scale);
+                g.setColor(skin);
+                g.fill(new Ellipse2D.Double(sx(mp.leftHand().x()) - handR, sy(mp.leftHand().y()) - handR, handR * 2, handR * 2));
+                g.fill(new Ellipse2D.Double(sx(mp.rightHand().x()) - handR, sy(mp.rightHand().y()) - handR, handR * 2, handR * 2));
+
+                // 2) 회전된 어깨/몸통 (위에서 내려다본 둥근 타원형 어깨, 폭 380mm × 두께 200mm)
+                AffineTransform old = g.getTransform();
+                g.translate(sx(bc.x()), sy(bc.y()));
+                g.rotate(Math.atan2(fy, fx));
+
+                double torsoD = Math.max(10.0, 200.0 * scale);
+                double torsoW = Math.max(18.0, 380.0 * scale);
+                Shape torsoShape = new RoundRectangle2D.Double(-torsoD * 0.5, -torsoW * 0.5, torsoD, torsoW, torsoD, torsoD);
+                g.setColor(shirt);
+                g.fill(torsoShape);
+                g.setStroke(new BasicStroke(1.4f));
+                g.setColor(new Color(0xe6, 0xed, 0xf3, 210));
+                g.draw(torsoShape);
+
+                // 3) 안전모 챙(+X 정면 방향) + 머리 원(지름 205mm)
+                double headR = Math.max(5.0, 102.0 * scale);
+                g.setColor(helmet);
+                g.fill(new RoundRectangle2D.Double(0, -headR * 0.72, headR * 1.28, headR * 1.44, headR * 0.6, headR * 0.6));
+                Ellipse2D headCircle = new Ellipse2D.Double(-headR, -headR, headR * 2, headR * 2);
+                g.fill(headCircle);
+                g.setColor(new Color(0x0d, 0x11, 0x17, 200));
+                g.setStroke(new BasicStroke(1.3f));
+                g.draw(headCircle);
+                g.setTransform(old);
+            }
+        }
+
         private void drawClearanceLaserOrContacts2D(Graphics2D g, SimFrame frame) {
             if (frame.blockedHere()) {
                 // 물리적 충돌 정지 지점에 붉은 동심원 타겟 마커 표시
@@ -986,15 +1054,18 @@ public class PassageSimulationDialog extends JDialog {
             int boxW = Math.min(getWidth() - 28, 430);
             int boxH = 104;
 
+            boolean narrowWarn = currentResult.passed()
+                    && currentResult.minClearanceOverallMm() < com.roomplanner.service.DoorPassageChecker.NARROW_MARGIN_MM * 0.5;
             g.setColor(new Color(0x16, 0x1c, 0x24, 228));
             g.fill(new RoundRectangle2D.Double(padX, padY, boxW, boxH, 12, 12));
             g.setStroke(new BasicStroke(1.2f));
-            g.setColor(currentResult.passed() ? new Color(0x2e, 0x7d, 0x42) : new Color(0x9e, 0x2a, 0x2b));
+            g.setColor(!currentResult.passed() ? new Color(0x9e, 0x2a, 0x2b)
+                    : narrowWarn ? new Color(0xb5, 0x84, 0x1e) : new Color(0x2e, 0x7d, 0x42));
             g.draw(new RoundRectangle2D.Double(padX, padY, boxW, boxH, 12, 12));
 
             // 상태 배지 + 헤드라인
-            String badge = currentResult.passed() ? "통과 가능" : "통과 불가";
-            Color bColor = currentResult.passed() ? COLOR_PASS : COLOR_FAIL;
+            String badge = !currentResult.passed() ? "통과 불가" : narrowWarn ? "여유 좁음" : "통과 가능";
+            Color bColor = !currentResult.passed() ? COLOR_FAIL : narrowWarn ? COLOR_WARN : COLOR_PASS;
             g.setFont(new Font("Malgun Gothic", Font.BOLD, 11));
             int bw = g.getFontMetrics().stringWidth(badge) + 14;
             g.setColor(new Color(bColor.getRed(), bColor.getGreen(), bColor.getBlue(), 45));

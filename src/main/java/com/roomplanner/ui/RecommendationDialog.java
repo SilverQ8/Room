@@ -429,6 +429,10 @@ public class RecommendationDialog extends JDialog {
             passBg = new Color(0x1a, 0x40, 0x24);
             passFg = new Color(0x7e, 0xe7, 0x87);
             passBorder = new Color(0x23, 0x86, 0x36);
+        } else if (passRes.status() == Status.WARN) {
+            passBg = new Color(0x3f, 0x2f, 0x10);
+            passFg = new Color(0xe3, 0xb3, 0x41);
+            passBorder = new Color(0xd2, 0x99, 0x22);
         } else {
             passBg = new Color(0x4c, 0x1a, 0x1a);
             passFg = new Color(0xff, 0x7b, 0x72);
